@@ -690,8 +690,8 @@ fn a_profile_whose_converter_file_is_not_text_is_reported_and_left_as_it_is() {
     create(&engine, &events, "Other");
     drop(engine);
     let path = dir.path().join("profiles/thursday.yaml");
-    let not_text = b"tagPrefix: \xff\xfe\n".to_vec();
-    std::fs::write(&path, &not_text).unwrap();
+    let not_text = b"tagPrefix: \xff\xfe\n";
+    std::fs::write(&path, not_text).unwrap();
 
     let (engine, events) = start(dir.path());
 
