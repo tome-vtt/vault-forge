@@ -658,6 +658,8 @@ fn a_profile_whose_converter_file_cannot_be_read_is_reported_and_never_saved_ove
     assert!(text.contains("tagPrefix: ttrpg-cli"), "{text}");
     let broken = text.replace("tagPrefix: ttrpg-cli", "tagPrefix: [ttrpg-cli]");
     std::fs::write(&path, &broken).unwrap();
+    let beside = dir.path().join("profiles/thursday.forge.yaml");
+    let beside_bytes = std::fs::read(&beside).unwrap();
 
     let (engine, events) = start(dir.path());
     let warnings = failed(&events);
@@ -675,5 +677,28 @@ fn a_profile_whose_converter_file_cannot_be_read_is_reported_and_never_saved_ove
     engine.send(Command::DownloadImages(profile.clone()));
     engine.send(Command::Convert(profile.id.clone()));
     engine.send(Command::CreateProfile(draft("Thursday")));
+    engine.send(Command::DeleteProfile(profile.id.clone()));
     assert_eq!(std::fs::read_to_string(&path).unwrap(), broken);
+    assert_eq!(std::fs::read(&beside).unwrap(), beside_bytes);
+}
+
+#[test]
+fn a_profile_whose_converter_file_is_not_text_is_reported_and_left_as_it_is() {
+    let dir = tempfile::tempdir().unwrap();
+    let (engine, events) = start(dir.path());
+    create(&engine, &events, "Thursday");
+    create(&engine, &events, "Other");
+    drop(engine);
+    let path = dir.path().join("profiles/thursday.yaml");
+    let not_text = b"tagPrefix: \xff\xfe\n";
+    std::fs::write(&path, not_text).unwrap();
+
+    let (engine, events) = start(dir.path());
+
+    let warnings = failed(&events);
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(warnings[0].contains("thursday.yaml"), "{warnings:?}");
+    let names: Vec<_> = engine.profiles().into_iter().map(|p| p.name).collect();
+    assert_eq!(names, ["Other"]);
+    assert_eq!(std::fs::read(&path).unwrap(), not_text);
 }
