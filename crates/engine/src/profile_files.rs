@@ -100,12 +100,13 @@ impl ProfileFiles {
 
     /// Writes the profile's converter config, and its own fields beside it. The app's copy wins
     /// for every key it knows; a key in the file on disk that the app does not know, perhaps added
-    /// by hand, is kept. `template` is always replaced whole.
+    /// by hand, is kept. `template` is always replaced whole. A file on disk that is no longer a
+    /// converter config is refused and left as it is, for the user to fix by hand.
     pub(crate) fn save(&self, p: &Profile) -> io::Result<()> {
         let (mut file, _) = self.read_config(&p.id, &p.config)?;
-        if let Some(map) = file.as_mapping_mut() {
-            map.remove("template");
-        }
+        file.as_mapping_mut()
+            .ok_or_else(|| io::Error::other("the file is not a converter config"))?
+            .remove("template");
         merge(
             &mut file,
             serde_yaml_ng::to_value(&p.config).map_err(io::Error::other)?,

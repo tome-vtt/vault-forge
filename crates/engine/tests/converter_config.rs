@@ -441,3 +441,27 @@ fn a_rename_keeps_converter_keys_added_by_hand_that_the_app_does_not_know() {
     assert_eq!(config["paths"]["compendium"], "compendium/");
     assert_eq!(engine.profiles()[0].name, "Friday");
 }
+
+#[test]
+fn a_profile_file_broken_by_hand_while_the_app_runs_is_not_written_over_by_a_rename() {
+    let dir = tempfile::tempdir().unwrap();
+    let (engine, events) = start(dir.path());
+    let profile = create(&engine, &events, Rules::Dnd5e);
+    let file = engine.profile_file(&profile.id);
+    for broken in ["sources: [unclosed\n", "- a list\n"] {
+        std::fs::write(&file, broken).unwrap();
+
+        engine.send(Command::RenameProfile {
+            id: profile.id.clone(),
+            name: "Friday".into(),
+        });
+
+        assert!(
+            events.try_iter().any(
+                |e| matches!(&e, Event::Failed(m) if m.starts_with("Could not save the profile"))
+            ),
+            "{broken}"
+        );
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), broken);
+    }
+}
