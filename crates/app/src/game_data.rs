@@ -88,7 +88,7 @@ impl GameDataSection {
         busy: bool,
         kind: &str,
     ) {
-        let edited = self.address.trim() != profile.address;
+        let edited = download_address(&self.address) != profile.address;
         let id = profile.id.clone();
         let typed = Profile {
             address: self.address.clone(),
@@ -220,7 +220,7 @@ impl GameDataSection {
         }
         ui.add_space(8.0);
         ui.label(theme::medium("Book images download address"));
-        let edited = self.images_address.trim() != profile.images_address;
+        let edited = download_address(&self.images_address) != profile.images_address;
         // No button while running: the Download address line's Cancel stops the images too.
         let busy = state.is_some_and(DataState::is_busy);
         let label = match state {
