@@ -98,12 +98,48 @@ impl ProfileFiles {
         Ok((profiles, unreadable))
     }
 
-    /// Writes the profile's converter config, and its own fields beside it.
+    /// Writes the profile's converter config, and its own fields beside it. The app's copy wins
+    /// for every key it knows; a key in the file on disk that the app does not know, perhaps added
+    /// by hand, is kept. `template` is always replaced whole. A file on disk that is no longer a
+    /// converter config is refused and left as it is, for the user to fix by hand.
     pub(crate) fn save(&self, p: &Profile) -> io::Result<()> {
-        let config = serde_yaml_ng::to_string(&p.config).map_err(io::Error::other)?;
+        let (mut file, _) = self.read_config(&p.id, &p.config)?;
+        file.as_mapping_mut()
+            .ok_or_else(|| io::Error::other("the file is not a converter config"))?
+            .remove("template");
+        merge(
+            &mut file,
+            serde_yaml_ng::to_value(&p.config).map_err(io::Error::other)?,
+        );
+        let config = serde_yaml_ng::to_string(&file).map_err(io::Error::other)?;
         let beside = serde_yaml_ng::to_string(p).map_err(io::Error::other)?;
         write_atomic(&self.config_path(&p.id), &config)?;
         write_atomic(&self.beside_path(&p.id), &beside)
+    }
+
+    /// The profile's converter config as it is on disk; a missing file reads as `fallback`.
+    pub(crate) fn config(
+        &self,
+        id: &str,
+        fallback: &ConverterConfig,
+    ) -> io::Result<ConverterConfig> {
+        let (file, _) = self.read_config(id, fallback)?;
+        serde_yaml_ng::from_value(file).map_err(io::Error::other)
+    }
+
+    /// The config file on disk, or `fallback` and `true` when it is missing.
+    fn read_config(&self, id: &str, fallback: &ConverterConfig) -> io::Result<(Value, bool)> {
+        match std::fs::read_to_string(self.config_path(id)) {
+            Ok(text) => Ok((
+                serde_yaml_ng::from_str(&text).map_err(io::Error::other)?,
+                false,
+            )),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok((
+                serde_yaml_ng::to_value(fallback).map_err(io::Error::other)?,
+                true,
+            )),
+            Err(e) => Err(e),
+        }
     }
 
     /// Sets only the `template` key of the profile's config file as it is on disk, so hand edits
@@ -116,17 +152,7 @@ impl ProfileFiles {
         templates: &BTreeMap<String, PathBuf>,
     ) -> io::Result<ConverterConfig> {
         let path = self.config_path(id);
-        let (mut file, missing): (Value, bool) = match std::fs::read_to_string(&path) {
-            Ok(text) => (
-                serde_yaml_ng::from_str(&text).map_err(io::Error::other)?,
-                false,
-            ),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                let file = serde_yaml_ng::to_value(fallback).map_err(io::Error::other)?;
-                (file, true)
-            }
-            Err(e) => return Err(e),
-        };
+        let (mut file, missing) = self.read_config(id, fallback)?;
         let config: ConverterConfig =
             serde_yaml_ng::from_value(file.clone()).map_err(io::Error::other)?;
         let map = file
@@ -173,6 +199,23 @@ impl ProfileFiles {
             }
         }
         Ok(())
+    }
+}
+
+/// Writes `app` over `file`, key by key inside mappings, so keys only `file` has are kept.
+fn merge(file: &mut Value, app: Value) {
+    match (file, app) {
+        (Value::Mapping(file), Value::Mapping(app)) => {
+            for (key, value) in app {
+                match file.get_mut(&key) {
+                    Some(old) => merge(old, value),
+                    None => {
+                        file.insert(key, value);
+                    }
+                }
+            }
+        }
+        (file, app) => *file = app,
     }
 }
 
