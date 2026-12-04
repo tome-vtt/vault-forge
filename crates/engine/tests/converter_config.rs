@@ -412,3 +412,32 @@ fn a_profile_saved_without_a_tag_prefix_gains_it_and_a_hand_set_one_is_kept() {
     assert_eq!(config["tagPrefix"], "mine");
     assert_eq!(config["useDiceRoller"], true);
 }
+
+#[test]
+fn a_rename_keeps_converter_keys_added_by_hand_that_the_app_does_not_know() {
+    let dir = tempfile::tempdir().unwrap();
+    let (engine, events) = start(dir.path());
+    let profile = create(&engine, &events, Rules::Dnd5e);
+    let file = engine.profile_file(&profile.id);
+    // While the app runs, the user adds converter keys the app has no setting for.
+    let text = std::fs::read_to_string(&file).unwrap();
+    let edited = text.replace("paths:", "paths:\n  notes: extra/");
+    assert_ne!(edited, text);
+    std::fs::write(&file, format!("{edited}useTitlesForLinks: true\n")).unwrap();
+
+    engine.send(Command::RenameProfile {
+        id: profile.id.clone(),
+        name: "Friday".into(),
+    });
+    assert!(
+        events
+            .try_iter()
+            .any(|e| matches!(e, Event::ProfileSaved(_)))
+    );
+
+    let config = config(&engine, &profile.id);
+    assert_eq!(config["useTitlesForLinks"], true);
+    assert_eq!(config["paths"]["notes"], "extra/");
+    assert_eq!(config["paths"]["compendium"], "compendium/");
+    assert_eq!(engine.profiles()[0].name, "Friday");
+}
