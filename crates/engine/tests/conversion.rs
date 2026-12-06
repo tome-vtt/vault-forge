@@ -1038,6 +1038,53 @@ fn a_template_refresh_keeps_hand_edits_to_the_profile_file() {
 }
 
 #[test]
+fn a_statblock_switch_turned_on_by_hand_while_the_app_runs_passes_the_statblock_template() {
+    let address = serve_game_data();
+    let setup = setup(&address);
+    let id = setup.engine.profiles()[0].id.clone();
+    let file = setup.engine.profile_file(&id);
+    let text = std::fs::read_to_string(&file).unwrap();
+    let edited = text.replace("yamlStatblocks: false", "yamlStatblocks: true");
+    assert_ne!(edited, text);
+    std::fs::write(&file, edited).unwrap();
+
+    let (lines, converted, message) = convert(&setup, &id);
+
+    assert!(converted, "{message}");
+    assert!(
+        lines.iter().any(|l| l.starts_with("Template monster: ")
+            && l.ends_with("monster2md-yamlStatblock-body.txt")),
+        "{lines:?}"
+    );
+}
+
+#[test]
+fn a_statblock_switch_turned_off_by_hand_while_the_app_runs_drops_the_statblock_template() {
+    let address = serve_game_data();
+    let setup = setup(&address);
+    let mut profile = setup.engine.profiles()[0].clone();
+    profile.config.yaml_statblocks = true;
+    setup.engine.send(Command::SaveProfile(profile.clone()));
+    wait(&setup.events, |e| matches!(e, Event::ProfileSaved(_)));
+    let file = setup.engine.profile_file(&profile.id);
+    let text = std::fs::read_to_string(&file).unwrap();
+    let edited = text.replace("yamlStatblocks: true", "yamlStatblocks: false");
+    assert_ne!(edited, text);
+    std::fs::write(&file, edited).unwrap();
+
+    let (lines, converted, message) = convert(&setup, &profile.id);
+
+    assert!(converted, "{message}");
+    assert!(
+        !lines.iter().any(|l| l.starts_with("Template monster")),
+        "{lines:?}"
+    );
+    let config: serde_yaml_ng::Value =
+        serde_yaml_ng::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    assert!(config.get("template").is_none(), "{config:?}");
+}
+
+#[test]
 fn a_compendium_folder_edited_by_hand_while_the_app_runs_is_still_checked() {
     let address = serve_game_data();
     let setup = setup(&address);

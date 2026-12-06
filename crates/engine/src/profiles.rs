@@ -239,7 +239,16 @@ impl Profiles {
     pub(crate) fn refresh_templates(&mut self, id: &str) -> Result<(), String> {
         let i = self.list.iter().position(|p| p.id == id);
         let i = i.ok_or("That profile no longer exists.")?;
-        let (templates, unread) = self.templates(&self.list[i]);
+        // The statblock switch may have been edited by hand too, so the templates follow the file.
+        let config = self
+            .files
+            .config(id, &self.list[i].config)
+            .map_err(|e| format!("Could not update the profile file's templates: {e}"))?;
+        let on_disk = Profile {
+            config,
+            ..self.list[i].clone()
+        };
+        let (templates, unread) = self.templates(&on_disk);
         if let Some(e) = unread {
             return Err(e);
         }

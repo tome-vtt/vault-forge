@@ -886,6 +886,8 @@ mod tests {
 
     use crate::theme;
 
+    mod setup_addresses;
+
     /// The app with the OS theme reported the way Linux reports it: through the app's own
     /// watcher, not the window's input. The OS starts light.
     fn harness_sized(
