@@ -50,7 +50,7 @@ impl Conversion {
 
     /// Starts converting the profile from its config file and its game data's `data` folder,
     /// unless [`Profile::blocker`] refuses it: one conversion at a time across the app, no
-    /// download running, game data downloaded and a book chosen.
+    /// download running, the vault folder there, game data downloaded and a book chosen.
     pub(crate) fn start(
         &self,
         profiles: &mut Profiles,
@@ -64,7 +64,8 @@ impl Conversion {
         let downloading = p.downloads().iter().any(|(a, _)| game_data.is_running(a))
             || game_data.is_stopping(&p.images_address);
         let converting = running.as_ref().map(|r| r.id.as_str());
-        if let Some(reason) = p.blocker(data.is_some(), downloading, converting) {
+        let vault_found = p.vault.is_dir();
+        if let Some(reason) = p.blocker(data.is_some(), downloading, vault_found, converting) {
             return Err(reason.into());
         }
         let data = data.unwrap_or_default();

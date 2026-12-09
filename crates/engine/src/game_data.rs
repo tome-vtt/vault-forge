@@ -91,7 +91,14 @@ impl GameData {
                 return;
             }
             let Ok(head) = downloader::head(&address) else {
-                return; // Offline: the copy already reported stands.
+                // Offline: the copy already reported stands, and the screens say so.
+                let running = running.lock().unwrap();
+                if !running.cancels.contains_key(&address)
+                    && running.ended.get(&address) == ended.as_ref()
+                {
+                    let _ = events.send(Event::UpdateCheckFailed { address });
+                }
+                return;
             };
             report(match &cached {
                 Some(c) => state_of(Some(c), is_newer(c, &head)),

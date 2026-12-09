@@ -278,7 +278,7 @@ impl GameDataSection {
 }
 
 /// "412 MB" or "3.2 GB", as the demo writes sizes.
-fn size(bytes: u64) -> String {
+pub(crate) fn size(bytes: u64) -> String {
     match bytes {
         b if b >= 1_000_000_000 => format!("{:.1} GB", b as f64 / 1e9),
         b if b >= 1_000_000 => format!("{} MB", b / 1_000_000),

@@ -1,4 +1,4 @@
-//! The Setup screen's Vault, Homebrew, Notes and Templates sections. Every control saves the
+//! The Settings tab's Vault, Homebrew, Notes and Templates sections. Every control saves the
 //! profile at once; the Engine writes it into the converter config.
 use std::path::PathBuf;
 
@@ -15,6 +15,8 @@ pub struct SetupSections {
     /// The notes an earlier conversion left, as read for this vault and these folders; `None`
     /// until read, and again once a conversion ends.
     pub notes: Option<((PathBuf, Paths), Option<ConvertedNotes>)>,
+    /// The vault folder field takes the keyboard focus on the next frame.
+    pub focus_vault: bool,
 }
 
 /// Picks one of the profile's settings out of its converter config, to change it.
@@ -32,10 +34,12 @@ impl SetupSections {
             compendium: folder_name(&profile.config.paths.compendium),
             rules: folder_name(&profile.config.paths.rules),
             notes: None,
+            focus_vault: false,
         }
     }
 
-    pub fn show(&mut self, ui: &mut egui::Ui, engine: &Engine, profile: &Profile) {
+    /// The Vault section, which Settings always shows.
+    pub fn show_vault(&mut self, ui: &mut egui::Ui, engine: &Engine, profile: &Profile) {
         let save = |profile: Profile| engine.send(Command::SaveProfile(profile));
         theme::section(
             ui,
@@ -43,7 +47,11 @@ impl SetupSections {
             "The Obsidian vault the notes go into. Only the two folders below are written.",
             |ui| self.vault(ui, engine, profile, &save),
         );
-        ui.add_space(24.0);
+    }
+
+    /// The sections folded under More settings: Homebrew, Notes and Templates.
+    pub fn show_more(&mut self, ui: &mut egui::Ui, profile: &Profile, engine: &Engine) {
+        let save = |profile: Profile| engine.send(Command::SaveProfile(profile));
         theme::section(
             ui,
             "Homebrew",
@@ -90,6 +98,9 @@ impl SetupSections {
                 egui::TextEdit::singleline(&mut self.vault).font(egui::TextStyle::Monospace),
             )
             .labelled_by(label);
+            if std::mem::take(&mut self.focus_vault) {
+                field.request_focus();
+            }
             let vault = PathBuf::from(self.vault.trim());
             let done = picked.is_some() || field.lost_focus();
             if done && vault != profile.vault {

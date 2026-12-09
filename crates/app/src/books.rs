@@ -12,6 +12,8 @@ pub struct BooksSection {
     pub id: String,
     pub rules: Rules,
     pub search: String,
+    /// The search field takes the keyboard focus on the next frame.
+    pub focus_search: bool,
     chosen_only: bool,
     /// The search and Chosen filter the list last showed, to start it at its top when they change;
     /// none yet, so a fresh section starts at its top too, not where another profile's list was.
@@ -26,6 +28,7 @@ impl BooksSection {
             id: profile.id.clone(),
             rules: profile.rules,
             search: String::new(),
+            focus_search: false,
             chosen_only: false,
             last_filter: None,
             book_codes: profile.config.sources.book.join(", "),
@@ -73,7 +76,10 @@ impl BooksSection {
                 |ui| {
                     let edit =
                         egui::TextEdit::singleline(&mut self.search).hint_text("Find a book");
-                    theme::small_input(ui, edit);
+                    let field = theme::small_input(ui, edit);
+                    if std::mem::take(&mut self.focus_search) {
+                        field.request_focus();
+                    }
                 },
             );
         };

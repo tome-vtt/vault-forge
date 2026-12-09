@@ -343,7 +343,7 @@ fn never(ui: &mut egui::Ui) {
     let p = theme::palette(ui);
     let shown = egui::Frame::new().inner_margin(20).show(ui, |ui| {
         ui.set_width(ui.available_width());
-        ui.weak("Not converted yet. Choose your books under Setup, then press Convert.");
+        ui.weak("Not converted yet. Finish the steps on Overview, then press Convert.");
     });
     // The demo's dashed edge.
     let r = shown.response.rect.shrink(0.5);
@@ -464,7 +464,7 @@ fn when(time: SystemTime, now: SystemTime) -> String {
 }
 
 /// "26 Oct 2026, 21:14", in local time.
-fn date_time(time: SystemTime) -> String {
+pub(crate) fn date_time(time: SystemTime) -> String {
     DateTime::<Local>::from(time)
         .format("%-d %b %Y, %H:%M")
         .to_string()
