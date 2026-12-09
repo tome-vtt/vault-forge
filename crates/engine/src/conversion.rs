@@ -94,7 +94,7 @@ impl Conversion {
         // Beside the notes, so it goes with the holding folder; the converter reads a relative
         // homebrew path from its working folder, not the config's.
         let config = holding.join(CONVERSION_CONFIG);
-        let homebrew = profiles
+        let (homebrew, picture_warnings) = profiles
             .write_conversion_config(id, &config)
             .inspect_err(|_| {
                 let _ = holding_folder::discard(&holding);
@@ -136,7 +136,8 @@ impl Conversion {
         let (vault, last_runs) = (profile.vault.clone(), self.last_runs.clone());
         std::thread::spawn(move || {
             let mut log = Vec::new();
-            for line in lines {
+            // The Engine's own warnings lead the log, so the run lists them with the converter's.
+            for line in picture_warnings.into_iter().chain(lines) {
                 log.push(line.clone());
                 let id = id.clone();
                 let _ = events.send(Event::ConversionLog { id, line });

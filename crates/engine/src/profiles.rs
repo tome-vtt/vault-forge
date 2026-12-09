@@ -293,15 +293,21 @@ impl Profiles {
     }
 
     /// Writes what a conversion hands the converter to `to`: the profile's file as it is on disk,
-    /// with only the homebrew files the conversion reads (see [`Profile::homebrew_to_convert`]).
-    /// Returns how many those are.
-    pub(crate) fn write_conversion_config(&self, id: &str, to: &Path) -> Result<usize, String> {
+    /// with only the homebrew files the conversion reads (see [`Profile::homebrew_to_convert`]) and
+    /// the pictures found beside them (see [`game_data::homebrew_pictures`]). Returns how many
+    /// homebrew files those are, and a warning line for each picture found more than once.
+    pub(crate) fn write_conversion_config(
+        &self,
+        id: &str,
+        to: &Path,
+    ) -> Result<(usize, Vec<String>), String> {
         let profile = self.get(id)?;
         let homebrew = profile.homebrew_to_convert();
+        let (pictures, warnings) = game_data::homebrew_pictures(&homebrew);
         self.files
-            .write_with_homebrew(id, &profile.config, &homebrew, to)
+            .write_with_homebrew(id, &profile.config, &homebrew, &pictures, to)
             .map_err(|e| format!("Could not write the converter's settings: {e}"))?;
-        Ok(homebrew.len())
+        Ok((homebrew.len(), warnings))
     }
 
     pub(crate) fn delete(&mut self, id: &str) -> Result<(), String> {
