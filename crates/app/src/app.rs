@@ -214,7 +214,12 @@ impl App {
                 Event::GameDataCheckFailed { address } => {
                     self.check_failed.insert(address);
                 }
-                Event::VaultChecked { id, found } => {
+                Event::VaultChecked { id, vault, found } => {
+                    // A slow answer for a vault the profile has since left is out of date.
+                    let profiles = self.engine.profiles();
+                    if !profiles.iter().any(|p| p.id == id && p.vault == vault) {
+                        continue;
+                    }
                     if found {
                         self.vault_missing.remove(&id);
                     } else {
@@ -778,54 +783,38 @@ impl App {
 
     fn overview_action(&mut self, action: overview::Action, profile: &Profile) {
         let id = profile.id.clone();
-        let opened = match action {
-            overview::Action::Settings(section) => {
-                self.tab = Tab::Settings;
-                self.goto = Some(section);
-                if section == Section::GameData
-                    && let Some(data) = &mut self.game_data
-                {
-                    data.focus_address = true;
-                }
-                Ok(())
-            }
-            overview::Action::CheckForUpdate => {
-                self.engine.send(Command::CheckGameData(id));
-                Ok(())
-            }
-            overview::Action::Update => {
-                self.engine.send(Command::DownloadGameData(profile.clone()));
-                Ok(())
-            }
-            overview::Action::CancelDownload => {
-                self.engine.send(Command::CancelDownload(id));
-                Ok(())
-            }
-            overview::Action::LookForVault => {
-                self.engine.send(Command::CheckVault(id));
-                Ok(())
-            }
-            overview::Action::OpenInObsidian => {
-                file_manager::open_link(&file_manager::obsidian_link(&profile.vault))
-            }
+        let command = match action {
+            overview::Action::Settings(section) => return self.open_settings(section),
             overview::Action::LastRun => {
                 self.tab = Tab::Run;
-                Ok(())
+                return;
             }
+            overview::Action::OpenInObsidian => {
+                return self.last_run_action(last_run::Action::OpenInObsidian, profile);
+            }
+            overview::Action::CheckForUpdate => Command::CheckGameData(id),
+            overview::Action::Update => Command::DownloadGameData(profile.clone()),
+            overview::Action::CancelDownload => Command::CancelDownload(id),
+            overview::Action::LookForVault => Command::CheckVault(id),
         };
-        if let Err(e) = opened {
-            self.error = Some(format!("Could not open it: {e}"));
+        self.engine.send(command);
+    }
+
+    /// Opens the Settings tab at the section; the game data's address field takes the focus.
+    fn open_settings(&mut self, section: Section) {
+        self.tab = Tab::Settings;
+        self.goto = Some(section);
+        if section == Section::GameData
+            && let Some(data) = &mut self.game_data
+        {
+            data.focus_address = true;
         }
     }
 
     fn last_run_action(&mut self, action: last_run::Action, profile: &Profile) {
         let opened = match action {
             last_run::Action::Fix(Fix::DownloadAddress) => {
-                self.tab = Tab::Settings;
-                self.goto = Some(Section::GameData);
-                if let Some(section) = &mut self.game_data {
-                    section.focus_address = true;
-                }
+                self.open_settings(Section::GameData);
                 Ok(())
             }
             last_run::Action::Fix(Fix::Vault) | last_run::Action::ShowFolder => {
@@ -1633,8 +1622,13 @@ mod tests {
 
         game_data(&events, ready());
         let id = harness.state().engine.profiles()[0].id.clone();
+        let vault = "/vault".into();
         events
-            .send(Event::VaultChecked { id, found: false })
+            .send(Event::VaultChecked {
+                id,
+                vault,
+                found: false,
+            })
             .unwrap();
         why(&mut harness, "Find the vault folder first.");
     }
@@ -1667,6 +1661,21 @@ mod tests {
         assert!(tab_chosen(&harness, "Settings"));
         let vault = harness.get_by_label("Vault folder");
         assert!(vault.rect().top() >= 0.0 && vault.rect().bottom() <= 820.0);
+
+        // The game data step's button opens Settings too, at its address.
+        harness
+            .get_by_role_and_label(egui::accesskit::Role::Tab, "Overview")
+            .click();
+        harness.run();
+        harness.get_by_label("Check for update").click();
+        harness.run();
+        assert!(tab_chosen(&harness, "Settings"));
+        let input = egui::accesskit::Role::TextInput;
+        let address = harness
+            .get_all_by_value("http://127.0.0.1:1/data.zip")
+            .find(|n| n.accesskit_node().role() == input)
+            .unwrap();
+        assert!(address.is_focused());
     }
 
     #[test]
@@ -1675,8 +1684,23 @@ mod tests {
         let (mut harness, events) = harness_on_overview(dir.path(), 1280.0);
         game_data(&events, ready());
         let id = harness.state().engine.profiles()[0].id.clone();
+        // A late answer for a vault the profile has left changes nothing.
+        let old = Event::VaultChecked {
+            id: id.clone(),
+            vault: "/unplugged".into(),
+            found: false,
+        };
+        events.send(old).unwrap();
+        harness.run();
+        assert!(harness.query_by_label("Can't find it").is_none());
+
+        let vault = "/vault".into();
         events
-            .send(Event::VaultChecked { id, found: false })
+            .send(Event::VaultChecked {
+                id,
+                vault,
+                found: false,
+            })
             .unwrap();
         harness.run();
 

@@ -4,10 +4,10 @@
 use std::time::Duration;
 
 use eframe::egui;
-use vault_forge_engine::{DataState, LastRun, Profile, Rules};
+use vault_forge_engine::{DataState, LastRun, Profile};
 
 use crate::app::thousands;
-use crate::game_data::{date, size};
+use crate::game_data::{data_kind, date, size};
 use crate::{last_run, theme};
 
 /// A section of the Settings tab an action opens.
@@ -46,7 +46,7 @@ pub struct Status<'a> {
 type Value = Box<dyn FnOnce(&mut egui::Ui)>;
 
 /// One status line: its value, then its actions left to right.
-type Line = (Value, Vec<(String, Action)>);
+type Line = (Value, Vec<(&'static str, Action)>);
 
 /// A line's name, its step number and whether that step is done (none once converted), and the
 /// line itself.
@@ -111,15 +111,15 @@ fn row(
     salt: &str,
     narrow: bool,
     key: impl FnOnce(&mut egui::Ui),
-    value: Box<dyn FnOnce(&mut egui::Ui)>,
-    actions: Vec<(String, Action)>,
+    value: Value,
+    actions: Vec<(&'static str, Action)>,
 ) -> Option<Action> {
     let mut pressed = None;
     let mut buttons = |ui: &mut egui::Ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
         // Right to left: the last action is added first.
         for (label, action) in actions.iter().rev() {
-            if ui.button(label.as_str()).clicked() {
+            if ui.button(*label).clicked() {
                 pressed = Some(*action);
             }
         }
@@ -155,6 +155,8 @@ fn row(
                 });
                 ui.with_layout(right, |ui| {
                     buttons(ui);
+                    // The demo's 24 between the value and the actions.
+                    ui.spacing_mut().item_spacing.x = 24.0;
                     ui.with_layout(egui::Layout::top_down(egui::Align::Min), values);
                 });
             });
@@ -229,21 +231,14 @@ fn note(ui: &mut egui::Ui, parts: &[(&str, bool)]) {
     ui.add(egui::Label::new(job).wrap());
 }
 
-fn kind(rules: Rules) -> &'static str {
-    match rules {
-        Rules::Dnd5e => "5eTools",
-        Rules::Pf2e => "Pf2eTools",
-    }
-}
-
 fn game_data(status: &Status, converted: bool) -> Line {
     // Before the first conversion, the step's button opens its section of Settings.
     let or_settings = |action| match converted {
         true => action,
         false => Action::Settings(Section::GameData),
     };
-    let kind = kind(status.profile.rules);
-    let (value, actions): (Value, _) = match status.data.cloned() {
+    let kind = data_kind(status.profile.rules);
+    match status.data.cloned() {
         Some(DataState::Ready { books, .. }) if status.check_failed => (
             Box::new(move |ui| {
                 let count = format!("{} books and adventures", books.len());
@@ -292,7 +287,8 @@ fn game_data(status: &Status, converted: bool) -> Line {
                         let secs = elapsed.as_secs();
                         format!("{} so far, {} m {} s", size(bytes), secs / 60, secs % 60)
                     }
-                    _ => "Unpacking".into(),
+                    DataState::Unpacking => "Unpacking".into(),
+                    _ => "Stopping".into(),
                 };
                 pill_line(ui, Some((theme::Pill::Neutral, "Downloading")), &so_far);
                 ui.add_space(6.0);
@@ -325,18 +321,13 @@ fn game_data(status: &Status, converted: bool) -> Line {
             Box::new(|_| {}),
             vec![("Check for update", or_settings(Action::CheckForUpdate))],
         ),
-    };
-    let actions = actions
-        .into_iter()
-        .map(|(l, a)| (l.to_owned(), a))
-        .collect();
-    (value, actions)
+    }
 }
 
 fn books_line(status: &Status) -> Line {
     let profile = status.profile;
     let n = profile.book_count();
-    let action = |label: &str| vec![(label.to_owned(), Action::Settings(Section::Books))];
+    let action = |label| vec![(label, Action::Settings(Section::Books))];
     if n == 0 {
         let value = |ui: &mut egui::Ui| {
             pill_line(ui, None, "No books chosen yet");
@@ -398,8 +389,8 @@ fn vault(status: &Status, converted: bool) -> Line {
             );
         };
         let actions = vec![
-            ("Look again".to_owned(), Action::LookForVault),
-            ("Choose vault".to_owned(), settings),
+            ("Look again", Action::LookForVault),
+            ("Choose vault", settings),
         ];
         return (Box::new(value), actions);
     }
@@ -423,11 +414,11 @@ fn vault(status: &Status, converted: bool) -> Line {
         true => ("Open in Obsidian", Action::OpenInObsidian),
         false => ("Change vault", settings),
     };
-    (Box::new(value), vec![(action.0.to_owned(), action.1)])
+    (Box::new(value), vec![action])
 }
 
 fn run_line(status: &Status) -> Line {
-    let details = |label: &str| vec![(label.to_owned(), Action::LastRun)];
+    let details = |label| vec![(label, Action::LastRun)];
     if let Some((step, elapsed)) = status.converting {
         let secs = elapsed.as_secs();
         let now = format!("{step} · {} m {} s", secs / 60, secs % 60);

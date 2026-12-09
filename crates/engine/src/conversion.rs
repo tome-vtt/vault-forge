@@ -64,6 +64,8 @@ impl Conversion {
         let downloading = p.downloads().iter().any(|(a, _)| game_data.is_running(a))
             || game_data.is_stopping(&p.images_address);
         let converting = running.as_ref().map(|r| r.id.as_str());
+        // On this thread, as the holding folder made next is: an unplugged network drive can
+        // hold the Engine here until the system gives up on it.
         let vault_found = p.vault.is_dir();
         if let Some(reason) = p.blocker(data.is_some(), downloading, vault_found, converting) {
             return Err(reason.into());

@@ -49,10 +49,7 @@ impl GameDataSection {
         profile: &Profile,
         data: &HashMap<String, DataState>,
     ) {
-        let kind = match profile.rules {
-            Rules::Dnd5e => "5eTools",
-            Rules::Pf2e => "Pf2eTools",
-        };
+        let kind = data_kind(profile.rules);
         let about = format!(
             "The {kind} data the books are read from. Paste its download address \
              once; Vault Forge downloads, unpacks and updates it."
@@ -274,6 +271,14 @@ impl GameDataSection {
             }
             _ => {}
         });
+    }
+}
+
+/// Whose game data the rules read: "5eTools" or "Pf2eTools".
+pub(crate) fn data_kind(rules: Rules) -> &'static str {
+    match rules {
+        Rules::Dnd5e => "5eTools",
+        Rules::Pf2e => "Pf2eTools",
     }
 }
 

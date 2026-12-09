@@ -378,10 +378,11 @@ pub enum Event {
     GameDataCheckFailed {
         address: String,
     },
-    /// Whether the profile's vault folder is there; a missing one holds Convert, as on an
-    /// unplugged drive.
+    /// Whether the profile's vault folder `vault` is there; a missing one holds Convert, as on an
+    /// unplugged drive. An answer for a vault the profile has since left is out of date.
     VaultChecked {
         id: String,
+        vault: PathBuf,
         found: bool,
     },
     /// A newer Vault Forge than [`VERSION`] is out; `page` is its release page and `released`
@@ -656,7 +657,7 @@ impl Engine {
         let events = self.events.clone();
         std::thread::spawn(move || {
             let found = vault.is_dir();
-            let _ = events.send(Event::VaultChecked { id, found });
+            let _ = events.send(Event::VaultChecked { id, vault, found });
         });
     }
 
