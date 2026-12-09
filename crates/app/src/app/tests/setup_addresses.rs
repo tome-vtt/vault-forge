@@ -14,7 +14,7 @@ fn a_github_page_link_for_the_saved_zip_address_is_not_a_new_address() {
         name: "Thursday".into(),
         rules: Rules::Dnd5e,
         address: "http://127.0.0.1:1/data.zip".into(),
-        vault: "/vault".into(),
+        vault: dir.path().join("vault").display().to_string(),
     }));
     let data_zip = "https://github.com/someone/data/archive/HEAD.zip";
     let images_zip = "https://github.com/someone/images/archive/HEAD.zip";
