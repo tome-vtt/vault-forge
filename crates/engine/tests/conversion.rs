@@ -761,6 +761,34 @@ fn a_vault_folder_whose_parent_is_missing_is_refused_and_nothing_is_made() {
     assert_eq!(setup.engine.profiles()[0].vault, profile.vault);
 }
 
+#[test]
+fn a_vault_typed_without_its_folder_path_is_refused_by_its_name_and_nothing_is_made() {
+    let address = serve_game_data();
+    let setup = setup(&address);
+    let profile = setup.engine.profiles().remove(0);
+    let vault = std::path::PathBuf::from("Thursday vault not made by a test");
+    let _ = setup.events.try_iter().count();
+
+    setup
+        .engine
+        .send(Command::SaveProfile(vault_forge_engine::Profile {
+            vault: vault.clone(),
+            ..profile.clone()
+        }));
+
+    let refused = setup.events.try_iter().find_map(|e| match e {
+        Event::Failed(message) => Some(message),
+        _ => None,
+    });
+    let refused = refused.expect("the save is refused");
+    assert!(
+        refused.contains("Thursday vault not made by a test"),
+        "{refused}"
+    );
+    assert!(!vault.exists(), "no folder is made");
+    assert_eq!(setup.engine.profiles()[0].vault, profile.vault);
+}
+
 #[cfg(unix)]
 #[test]
 fn counting_converted_notes_does_not_follow_a_symlink_loop() {

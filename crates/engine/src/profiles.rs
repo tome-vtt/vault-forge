@@ -397,7 +397,13 @@ fn make_vault(vault: &Path) -> Result<(), String> {
     if vault.exists() {
         return Ok(());
     }
-    let parent = vault.parent().unwrap_or(Path::new(""));
+    // A bare name or a drive root has no parent folder to name, so name what was typed.
+    let Some(parent) = vault.parent().filter(|p| !p.as_os_str().is_empty()) else {
+        return Err(format!(
+            "Vault Forge can't find the folder {}. Give the vault folder's whole path.",
+            vault.display()
+        ));
+    };
     if !parent.is_dir() {
         return Err(format!(
             "Vault Forge can't find the folder {}, so it did not make the vault folder inside it. Check the vault folder's path.",
