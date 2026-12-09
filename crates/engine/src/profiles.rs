@@ -397,8 +397,8 @@ fn make_vault(vault: &Path) -> Result<(), String> {
     if vault.exists() {
         return Ok(());
     }
-    // A bare name or a drive root has no parent folder to name, so name what was typed.
-    let Some(parent) = vault.parent().filter(|p| !p.as_os_str().is_empty()) else {
+    // A path that is not whole would land beside the app, and a drive root has no parent to name.
+    let Some(parent) = vault.parent().filter(|_| vault.is_absolute()) else {
         return Err(format!(
             "Vault Forge can't find the folder {}. Give the vault folder's whole path.",
             vault.display()
