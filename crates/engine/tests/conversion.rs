@@ -1532,7 +1532,9 @@ fn a_picture_already_copied_into_a_vault_inside_the_homebrew_folder_is_no_second
     .unwrap();
     let a = setup.vault.with_file_name("art").join("a.webp");
     let copied = setup.vault.join("compendium").join("img").join("a.webp");
-    for file in [&a, &copied] {
+    // And one the person keeps in a vault folder no conversion replaces.
+    let kept = setup.vault.join("attachments").join("a.webp");
+    for file in [&a, &copied, &kept] {
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         std::fs::write(file, b"webp").unwrap();
     }
@@ -1593,6 +1595,31 @@ fn a_picture_an_earlier_run_copied_beside_a_homebrew_file_at_the_vaults_top_is_n
     let run = setup.engine.last_run(&id).unwrap();
     let named = run.warnings.iter().filter(|w| w.text.contains("a.webp"));
     assert_eq!(named.count(), 0, "{:?}", run.warnings);
+}
+
+#[test]
+fn two_homebrew_files_in_different_folders_with_a_picture_each_of_one_name_get_a_warning() {
+    let address = serve_game_data();
+    let setup = setup(&address);
+    let first = brew_with_pictures(&setup, &["wowaz/a.webp"]);
+    picture(&setup, "art/a.webp");
+    let other = setup.vault.with_file_name("other");
+    std::fs::create_dir_all(other.join("art")).unwrap();
+    let second = other.join("more.json");
+    std::fs::copy(&first, &second).unwrap();
+    std::fs::write(other.join("art").join("a.webp"), b"webp").unwrap();
+    let id = with_homebrew(&setup, &[&first, &second], &[]);
+
+    let (lines, converted, message) = convert(&setup, &id);
+
+    assert!(converted, "{message}");
+    assert_eq!(fallbacks(&lines), []);
+    let run = setup.engine.last_run(&id).unwrap();
+    let named = run
+        .warnings
+        .iter()
+        .filter(|w| w.text.contains("wowaz/a.webp"));
+    assert_eq!(named.count(), 1, "{:?}", run.warnings);
 }
 
 #[test]
