@@ -258,18 +258,19 @@ impl Profiles {
     }
 
     /// Rewrites the profile's `template` keys from its template folder as it is now, since the
-    /// user may add or remove templates after saving. Run before each conversion. Only that key
-    /// of the file on disk changes: the user may have edited the rest by hand since it was saved,
-    /// and the app's copy takes those edits. Not `save`: that would quietly fix hand-edited
+    /// user may add or remove templates after saving, and names `images`, the downloaded book
+    /// images, as the converter's picture folder, or none. Run before each conversion. Only those
+    /// keys of the file on disk change: the user may have edited the rest by hand since it was
+    /// saved, and the app's copy takes those edits. Not `save`: that would quietly fix hand-edited
     /// folders the conversion must refuse.
-    pub(crate) fn refresh_templates(&mut self, id: &str) -> Result<(), String> {
+    pub(crate) fn refresh_config(&mut self, id: &str, images: Option<&Path>) -> Result<(), String> {
         let i = self.list.iter().position(|p| p.id == id);
         let i = i.ok_or("That profile no longer exists.")?;
         // The statblock switch may have been edited by hand too, so the templates follow the file.
         let config = self
             .files
             .config(id, &self.list[i].config)
-            .map_err(|e| format!("Could not update the profile file's templates: {e}"))?;
+            .map_err(|e| format!("Could not update the profile file before converting: {e}"))?;
         let on_disk = Profile {
             config,
             ..self.list[i].clone()
@@ -280,8 +281,13 @@ impl Profiles {
         }
         let config = self
             .files
-            .save_templates(id, &self.list[i].config, &templates)
-            .map_err(|e| format!("Could not update the profile file's templates: {e}"))?;
+            .save_refreshed(
+                id,
+                &self.list[i].config,
+                &templates,
+                images.map(converter_path),
+            )
+            .map_err(|e| format!("Could not update the profile file before converting: {e}"))?;
         self.list[i].config = config;
         Ok(())
     }

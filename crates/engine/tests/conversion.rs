@@ -11,12 +11,16 @@ use vault_forge_engine::{Command, DataState, Engine, Event, Fix, Profile, Profil
 
 /// Serves one game data archive at every path.
 fn serve_game_data() -> String {
+    serve_zip("5etools-src/data/books.json", br#"{"book": []}"#)
+}
+
+/// Serves an archive holding one file at every path.
+fn serve_zip(name: &str, text: &[u8]) -> String {
     let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
     let stored =
         zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
-    zip.start_file("5etools-src/data/books.json", stored)
-        .unwrap();
-    zip.write_all(br#"{"book": []}"#).unwrap();
+    zip.start_file(name, stored).unwrap();
+    zip.write_all(text).unwrap();
     let body = zip.finish().unwrap().into_inner();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}/data.zip", listener.local_addr().unwrap());
@@ -1110,6 +1114,47 @@ fn a_template_refresh_keeps_hand_edits_to_the_profile_file() {
     assert_eq!(config["tagPrefix"].as_str(), Some("mine"));
     assert_eq!(config["sources"]["book"][1].as_str(), Some("MM"));
     assert_eq!(config["template"]["spell"].as_str(), Some(spell.as_str()));
+}
+
+#[test]
+fn downloaded_book_images_are_the_converters_picture_folder_until_switched_off() {
+    let address = serve_game_data();
+    // As a GitHub archive of the images repository: its name is the top folder.
+    let images = serve_zip("5etools-img-main/bestiary/MM/Goblin.webp", b"webp");
+    let setup = setup(&address);
+    let mut profile = setup.engine.profiles()[0].clone();
+    profile.images = true;
+    profile.images_address = images.clone();
+    setup.engine.send(Command::DownloadImages(profile.clone()));
+    wait(
+        &setup.events,
+        |e| matches!(e, Event::GameData { address, state: DataState::Ready { .. } } if *address == images),
+    );
+
+    let (lines, converted, message) = convert(&setup, &profile.id);
+
+    assert!(converted, "{message}");
+    let given: Vec<&String> = lines.iter().filter(|l| l.starts_with("Images ")).collect();
+    let [line] = given[..] else {
+        panic!("{lines:?}")
+    };
+    let root = line
+        .strip_prefix("Images ")
+        .and_then(|l| l.strip_suffix(" copyInternal true"))
+        .unwrap_or_else(|| panic!("{line}"));
+    assert!(
+        Path::new(root).join("bestiary/MM/Goblin.webp").is_file(),
+        "{root}"
+    );
+
+    profile.images = false;
+    setup.engine.send(Command::SaveProfile(profile.clone()));
+    let (lines, converted, message) = convert(&setup, &profile.id);
+
+    assert!(converted, "{message}");
+    assert!(!lines.iter().any(|l| l.starts_with("Images ")), "{lines:?}");
+    let file = std::fs::read_to_string(setup.engine.profile_file(&profile.id)).unwrap();
+    assert!(!file.contains("internalRoot"), "{file}");
 }
 
 #[test]
