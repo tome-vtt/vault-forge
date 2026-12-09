@@ -352,11 +352,37 @@ fn read_books(unpacked: &Path) -> Option<Vec<Book>> {
         .ok()
         .and_then(|text| serde_json::from_str::<AdventuresList>(&text).ok())
         .map_or_else(Vec::new, |list| list.adventure);
+    Some(to_books(books.book, adventures, None))
+}
+
+/// The books and adventures a homebrew file holds, in its `book` and `adventure` lists, by group
+/// as [`read_books`] gives them; none when it has neither, or cannot be read.
+pub(crate) fn homebrew_books(file: &Path) -> Vec<Book> {
+    #[derive(Deserialize)]
+    struct Brew {
+        #[serde(default)]
+        book: Vec<serde_json::Value>,
+        #[serde(default)]
+        adventure: Vec<serde_json::Value>,
+    }
+    let brew = fs::read_to_string(file)
+        .ok()
+        .and_then(|text| serde_json::from_str::<Brew>(&text).ok());
+    brew.map_or_else(Vec::new, |b| to_books(b.book, b.adventure, Some(file)))
+}
+
+/// A books list and an adventures list as books, core rules first, then supplements, then
+/// adventures, each in the lists' own order; `homebrew` is the file they come from, if one.
+fn to_books(
+    books: Vec<serde_json::Value>,
+    adventures: Vec<serde_json::Value>,
+    homebrew: Option<&Path>,
+) -> Vec<Book> {
     let group = |e: &Entry| match e.group.as_str() {
         "core" => Group::CoreRules,
         _ => Group::Supplements,
     };
-    let books = entries(books.book).map(|e| (group(&e), e));
+    let books = entries(books).map(|e| (group(&e), e));
     let adventures = entries(adventures).map(|e| (Group::Adventures, e));
     let mut all: Vec<Book> = books
         .chain(adventures)
@@ -365,10 +391,11 @@ fn read_books(unpacked: &Path) -> Option<Vec<Book>> {
             name: e.name,
             year: e.published.chars().take(4).collect(),
             group,
+            homebrew: homebrew.map(Path::to_path_buf),
         })
         .collect();
     all.sort_by_key(|b| b.group);
-    Some(all)
+    all
 }
 
 /// The `data` folder holding `books.json`, at the top or inside a folder or two (an archive of a

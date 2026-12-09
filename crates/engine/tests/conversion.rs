@@ -1304,3 +1304,91 @@ fn choosing_another_vault_folder_makes_it_and_reports_it_is_there() {
         }));
     assert!(vault_found(&setup, &profile.id));
 }
+
+/// Writes a homebrew file `<name>.json` beside the vault: the book `<name>` and the adventure
+/// `<name>-ADV` when `titled`, otherwise only a monster. Returns its path.
+fn brew(setup: &Setup, name: &str, titled: bool) -> PathBuf {
+    let file = setup.vault.with_file_name(format!("{name}.json"));
+    let titles = match titled {
+        true => format!(
+            r#""book": [{{"id": "{name}", "name": "Book {name}"}}],
+            "adventure": [{{"id": "{name}-ADV", "name": "Adventure {name}"}}],"#
+        ),
+        false => String::new(),
+    };
+    let json =
+        format!(r#"{{{titles} "monster": [{{"name": "Goblin King", "source": "MyBrew"}}]}}"#);
+    std::fs::write(&file, json).unwrap();
+    file
+}
+
+/// Adds the homebrew files to the setup's profile, ticking the homebrew titles named, and
+/// returns the profile's id.
+fn with_homebrew(setup: &Setup, files: &[&Path], ticked: &[&str]) -> String {
+    let mut profile = setup.engine.profiles().remove(0);
+    profile.config.sources.homebrew = files.iter().map(|f| f.to_path_buf()).collect();
+    setup.engine.send(Command::SaveProfile(profile.clone()));
+    wait(&setup.events, |e| matches!(e, Event::ProfileSaved(_)));
+    let mut profile = setup.engine.profiles().remove(0);
+    for book in profile.books(&[]) {
+        profile.choose(&book, ticked.contains(&book.code.as_str()));
+    }
+    setup.engine.send(Command::SaveProfile(profile.clone()));
+    wait(&setup.events, |e| matches!(e, Event::ProfileSaved(_)));
+    profile.id
+}
+
+/// The homebrew files the converter was handed, from the stand-in's log.
+fn homebrew_read(lines: &[String]) -> Vec<String> {
+    let read = lines.iter().filter_map(|l| l.strip_prefix("Homebrew "));
+    read.map(str::to_owned).collect()
+}
+
+fn as_config(file: &Path) -> String {
+    file.display().to_string().replace('\\', "/")
+}
+
+#[test]
+fn a_homebrew_file_with_a_ticked_title_is_converted_and_one_without_is_left_out() {
+    let address = serve_game_data();
+    let setup = setup(&address);
+    let ticked = brew(&setup, "TICKED", true);
+    let unticked = brew(&setup, "UNTICKED", true);
+    let id = with_homebrew(&setup, &[&ticked, &unticked], &["TICKED"]);
+    let before = std::fs::read(setup.engine.profile_file(&id)).unwrap();
+
+    let (lines, converted, message) = convert(&setup, &id);
+
+    assert!(converted, "{message}");
+    assert_eq!(homebrew_read(&lines), [as_config(&ticked)]);
+    // Only the game data's book is named as a book: the converter writes a homebrew book from
+    // its file, and stops on a homebrew code under `book`.
+    let written: Vec<&String> = lines
+        .iter()
+        .filter(|l| l.starts_with("Writing compendium"))
+        .collect();
+    assert_eq!(written, ["Writing compendium/XPHB.md"]);
+    assert_eq!(setup.engine.last_run(&id).unwrap().homebrew, 1);
+    // The profile file still lists both, as Setup shows them.
+    assert_eq!(
+        std::fs::read(setup.engine.profile_file(&id)).unwrap(),
+        before
+    );
+}
+
+#[test]
+fn a_homebrew_file_with_no_books_or_adventures_is_always_converted() {
+    let address = serve_game_data();
+    let setup = setup(&address);
+    let monsters = brew(&setup, "monsters", false);
+    let missing = setup.vault.with_file_name("missing.json");
+    let id = with_homebrew(&setup, &[&monsters, &missing], &[]);
+
+    let (lines, converted, message) = convert(&setup, &id);
+
+    assert!(converted, "{message}");
+    assert_eq!(
+        homebrew_read(&lines),
+        [as_config(&monsters), as_config(&missing)]
+    );
+}

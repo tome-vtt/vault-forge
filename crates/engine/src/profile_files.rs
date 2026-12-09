@@ -183,6 +183,26 @@ impl ProfileFiles {
         })
     }
 
+    /// Writes the profile's config file as it is on disk to `to`, with `homebrew` as its homebrew
+    /// files; the profile's own file is left as it is.
+    pub(crate) fn write_with_homebrew(
+        &self,
+        id: &str,
+        fallback: &ConverterConfig,
+        homebrew: &[PathBuf],
+        to: &Path,
+    ) -> io::Result<()> {
+        let (mut file, _) = self.read_config(id, fallback)?;
+        let mut sources = serde_yaml_ng::Mapping::new();
+        let homebrew = serde_yaml_ng::to_value(homebrew).map_err(io::Error::other)?;
+        sources.insert("homebrew".into(), homebrew);
+        let mut config = serde_yaml_ng::Mapping::new();
+        config.insert("sources".into(), sources.into());
+        merge(&mut file, config.into());
+        let text = serde_yaml_ng::to_string(&file).map_err(io::Error::other)?;
+        std::fs::write(to, text)
+    }
+
     /// Removes its files; one already missing is fine.
     pub(crate) fn delete(&self, id: &str) -> io::Result<()> {
         // The record first, so one left behind never attaches to a new profile taking the id.
