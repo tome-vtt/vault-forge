@@ -109,8 +109,8 @@ fn main() {
     println!("Done");
 }
 
-/// The path a `file:///` URL names, its `%XX` escapes decoded; a Windows drive loses the slash
-/// before it.
+/// The path a `file:///` URL names, decoded as the converter's `URLDecoder` decodes it: `%XX`
+/// escapes, and `+` as a space. A Windows drive loses the slash before it.
 fn file_url_path(url: &str) -> String {
     let rest = url.strip_prefix("file:///").expect("a file:/// URL");
     let mut bytes = Vec::new();
@@ -122,12 +122,14 @@ fn file_url_path(url: &str) -> String {
                 let hex = std::str::from_utf8(&hex).unwrap();
                 bytes.push(u8::from_str_radix(hex, 16).unwrap());
             }
+            b'+' => bytes.push(b' '),
             _ => bytes.push(b),
         }
     }
     let path = String::from_utf8(bytes).unwrap();
-    match cfg!(windows) {
-        true => path,
-        false => format!("/{path}"),
+    if cfg!(windows) {
+        path
+    } else {
+        format!("/{path}")
     }
 }

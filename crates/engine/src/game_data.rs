@@ -391,8 +391,13 @@ pub(crate) fn homebrew_books(file: &Path) -> Vec<Book> {
 /// The converter's picture fallbacks for the homebrew files: each internal picture a file links
 /// (`wowaz/wowaz-dracthyr.webp`), mapped to the one file of that name in the homebrew file's
 /// folder or below, as a `file:` URL. A picture two or more files there share gets a warning line
-/// naming it instead, and one no file there shares is left out.
-pub(crate) fn homebrew_pictures(files: &[PathBuf]) -> (BTreeMap<String, String>, Vec<String>) {
+/// naming it instead, and one no file there shares is left out. The `vault` is never looked in:
+/// a picture an earlier run copied there would count as a second file.
+pub(crate) fn homebrew_pictures(
+    files: &[PathBuf],
+    vault: &Path,
+) -> (BTreeMap<String, String>, Vec<String>) {
+    let vault = std::path::absolute(vault).unwrap_or_else(|_| vault.to_path_buf());
     let mut found: BTreeMap<String, BTreeSet<PathBuf>> = BTreeMap::new();
     for file in files {
         let json = fs::read_to_string(file)
@@ -410,9 +415,9 @@ pub(crate) fn homebrew_pictures(files: &[PathBuf]) -> (BTreeMap<String, String>,
         let mut by_name = HashMap::new();
         // ponytail: walks the whole folder per conversion; a homebrew file kept at a drive's top
         // would walk the drive, so bound the depth if such setups turn up.
-        files_below(folder, &mut by_name);
+        files_below(folder, &vault, &mut by_name);
         for link in links {
-            let name = link.rsplit(['/', '\\']).next().unwrap_or(&link);
+            let name = link.rsplit('/').next().unwrap_or(&link);
             if let Some(paths) = by_name.get(std::ffi::OsStr::new(name)) {
                 found.entry(link).or_default().extend(paths.iter().cloned());
             }
@@ -451,11 +456,12 @@ fn internal_pictures(json: &serde_json::Value, into: &mut BTreeSet<String>) {
     }
 }
 
-/// Every file in the folder and its subfolders, by file name; links to folders are not followed.
-fn files_below(folder: &Path, into: &mut HashMap<std::ffi::OsString, Vec<PathBuf>>) {
+/// Every file in the folder and its subfolders but `skip`, by file name; links to folders are not
+/// followed.
+fn files_below(folder: &Path, skip: &Path, into: &mut HashMap<std::ffi::OsString, Vec<PathBuf>>) {
     for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
         match entry.file_type() {
-            Ok(t) if t.is_dir() => files_below(&entry.path(), into),
+            Ok(t) if t.is_dir() && entry.path() != skip => files_below(&entry.path(), skip, into),
             Ok(t) if t.is_file() => into
                 .entry(entry.file_name())
                 .or_default()
@@ -470,12 +476,8 @@ fn files_below(folder: &Path, into: &mut HashMap<std::ffi::OsString, Vec<PathBuf
 fn file_url(path: &Path) -> String {
     let path = path.to_string_lossy().replace('\\', "/");
     // `/home/a` becomes `file:///home/a`, `C:/a` becomes `file:///C:/a`.
-    let mut url = String::from(if path.starts_with('/') {
-        "file://"
-    } else {
-        "file:///"
-    });
-    for b in path.bytes() {
+    let mut url = String::from("file:///");
+    for b in path.strip_prefix('/').unwrap_or(&path).bytes() {
         match b {
             b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' | b'/' | b':' => {
                 url.push(b as char)
