@@ -95,7 +95,7 @@ impl Conversion {
         // homebrew path from its working folder, not the config's.
         let config = holding.join(CONVERSION_CONFIG);
         let (homebrew, picture_warnings) = profiles
-            .write_conversion_config(id, &config)
+            .write_conversion_config(id, &config, &folders)
             .inspect_err(|_| {
                 let _ = holding_folder::discard(&holding);
             })?;

@@ -392,18 +392,18 @@ pub(crate) fn homebrew_books(file: &Path) -> Vec<Book> {
 /// (`wowaz/wowaz-dracthyr.webp`), mapped to the one file of that name in the homebrew file's
 /// folder or below, as a `file:` URL. A picture two or more files there share gets a warning line
 /// naming it instead, and one no file there shares is left out. The `vault` below the homebrew
-/// folder, and the `replaced` folders and holding folder in it even when the vault is the homebrew
+/// folder, and the vault folders the conversion `replaced` even when the vault is the homebrew
 /// folder, are never looked in: a picture an earlier run copied there would count as a second file.
 pub(crate) fn homebrew_pictures(
     files: &[PathBuf],
     vault: &Path,
-    replaced: [&str; 2],
+    replaced: &[String],
 ) -> (BTreeMap<String, String>, Vec<String>) {
     let vault = std::path::absolute(vault).unwrap_or_else(|_| vault.to_path_buf());
     // ponytail: compared as written, so a replaced folder named in other letter case on a disk
     // that ignores case is still looked in; compare as `conversion::replaced` does if that turns up.
-    let in_vault = [replaced[0], replaced[1], crate::holding_folder::NAME].map(|f| vault.join(f));
-    let skip = [&in_vault[..], &[vault]].concat();
+    let mut skip: Vec<PathBuf> = replaced.iter().map(|f| vault.join(f)).collect();
+    skip.push(vault);
     let mut found: BTreeMap<String, BTreeSet<PathBuf>> = BTreeMap::new();
     for file in files {
         let json = fs::read_to_string(file)

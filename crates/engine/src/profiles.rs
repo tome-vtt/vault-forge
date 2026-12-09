@@ -296,21 +296,17 @@ impl Profiles {
     /// with only the homebrew files the conversion reads (see [`Profile::homebrew_to_convert`]) and
     /// the pictures found beside them (see [`game_data::homebrew_pictures`]). Returns how many
     /// homebrew files those are, and a warning line for each picture found more than once.
+    /// `replaced` is the vault folders the conversion replaces, never looked in for pictures.
     pub(crate) fn write_conversion_config(
         &self,
         id: &str,
         to: &Path,
+        replaced: &[String],
     ) -> Result<(usize, Vec<String>), String> {
         let profile = self.get(id)?;
         let homebrew = profile.homebrew_to_convert();
-        let (pictures, warnings) = game_data::homebrew_pictures(
-            &homebrew,
-            &profile.vault,
-            [
-                &profile.config.paths.compendium,
-                &profile.config.paths.rules,
-            ],
-        );
+        let (pictures, warnings) =
+            game_data::homebrew_pictures(&homebrew, &profile.vault, replaced);
         self.files
             .write_with_homebrew(id, &profile.config, &homebrew, &pictures, to)
             .map_err(|e| format!("Could not write the converter's settings: {e}"))?;
