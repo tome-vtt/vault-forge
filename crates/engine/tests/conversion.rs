@@ -1555,6 +1555,47 @@ fn a_picture_already_copied_into_a_vault_inside_the_homebrew_folder_is_no_second
 }
 
 #[test]
+fn a_picture_an_earlier_run_copied_beside_a_homebrew_file_at_the_vaults_top_is_no_second_match() {
+    let address = serve_game_data();
+    let setup = setup(&address);
+    // The homebrew file and its picture sit in the vault itself, with copies an earlier run made
+    // in the compendium and rules folders the conversion replaces.
+    let brew = setup.vault.join("wowaz.json");
+    std::fs::write(
+        &brew,
+        r#"{"monster": [{"name": "Dracthyr", "source": "WOWAZ", "fluff": {"images": [
+            {"type": "image", "href": {"type": "internal", "path": "wowaz/a.webp"}}]}}]}"#,
+    )
+    .unwrap();
+    let a = setup.vault.join("art").join("a.webp");
+    let compendium = setup.vault.join("compendium").join("img").join("a.webp");
+    let rules = setup.vault.join("rules").join("img").join("a.webp");
+    for file in [&a, &compendium, &rules] {
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, b"webp").unwrap();
+    }
+    let id = with_homebrew(&setup, &[&brew], &[]);
+
+    let (lines, converted, message) = convert(&setup, &id);
+
+    assert!(converted, "{message}");
+    let given: Vec<(String, PathBuf)> = fallbacks(&lines)
+        .into_iter()
+        .map(|(k, p)| (k, std::fs::canonicalize(p).unwrap()))
+        .collect();
+    assert_eq!(
+        given,
+        [(
+            "wowaz/a.webp".to_owned(),
+            std::fs::canonicalize(&a).unwrap()
+        )]
+    );
+    let run = setup.engine.last_run(&id).unwrap();
+    let named = run.warnings.iter().filter(|w| w.text.contains("a.webp"));
+    assert_eq!(named.count(), 0, "{:?}", run.warnings);
+}
+
+#[test]
 fn two_pictures_sharing_a_name_are_both_left_out_with_a_warning_naming_it() {
     let address = serve_game_data();
     let setup = setup(&address);

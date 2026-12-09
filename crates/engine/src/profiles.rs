@@ -303,7 +303,14 @@ impl Profiles {
     ) -> Result<(usize, Vec<String>), String> {
         let profile = self.get(id)?;
         let homebrew = profile.homebrew_to_convert();
-        let (pictures, warnings) = game_data::homebrew_pictures(&homebrew, &profile.vault);
+        let (pictures, warnings) = game_data::homebrew_pictures(
+            &homebrew,
+            &profile.vault,
+            [
+                &profile.config.paths.compendium,
+                &profile.config.paths.rules,
+            ],
+        );
         self.files
             .write_with_homebrew(id, &profile.config, &homebrew, &pictures, to)
             .map_err(|e| format!("Could not write the converter's settings: {e}"))?;

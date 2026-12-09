@@ -391,13 +391,19 @@ pub(crate) fn homebrew_books(file: &Path) -> Vec<Book> {
 /// The converter's picture fallbacks for the homebrew files: each internal picture a file links
 /// (`wowaz/wowaz-dracthyr.webp`), mapped to the one file of that name in the homebrew file's
 /// folder or below, as a `file:` URL. A picture two or more files there share gets a warning line
-/// naming it instead, and one no file there shares is left out. The `vault` is never looked in:
-/// a picture an earlier run copied there would count as a second file.
+/// naming it instead, and one no file there shares is left out. The `vault` below the homebrew
+/// folder, and the `replaced` folders and holding folder in it even when the vault is the homebrew
+/// folder, are never looked in: a picture an earlier run copied there would count as a second file.
 pub(crate) fn homebrew_pictures(
     files: &[PathBuf],
     vault: &Path,
+    replaced: [&str; 2],
 ) -> (BTreeMap<String, String>, Vec<String>) {
     let vault = std::path::absolute(vault).unwrap_or_else(|_| vault.to_path_buf());
+    // ponytail: compared as written, so a replaced folder named in other letter case on a disk
+    // that ignores case is still looked in; compare as `conversion::replaced` does if that turns up.
+    let in_vault = [replaced[0], replaced[1], crate::holding_folder::NAME].map(|f| vault.join(f));
+    let skip = [&in_vault[..], &[vault]].concat();
     let mut found: BTreeMap<String, BTreeSet<PathBuf>> = BTreeMap::new();
     for file in files {
         let json = fs::read_to_string(file)
@@ -415,7 +421,7 @@ pub(crate) fn homebrew_pictures(
         let mut by_name = HashMap::new();
         // ponytail: walks the whole folder per conversion; a homebrew file kept at a drive's top
         // would walk the drive, so bound the depth if such setups turn up.
-        files_below(folder, &vault, &mut by_name);
+        files_below(folder, &skip, &mut by_name);
         for link in links {
             let name = link.rsplit('/').next().unwrap_or(&link);
             if let Some(paths) = by_name.get(std::ffi::OsStr::new(name)) {
@@ -456,12 +462,18 @@ fn internal_pictures(json: &serde_json::Value, into: &mut BTreeSet<String>) {
     }
 }
 
-/// Every file in the folder and its subfolders but `skip`, by file name; links to folders are not
-/// followed.
-fn files_below(folder: &Path, skip: &Path, into: &mut HashMap<std::ffi::OsString, Vec<PathBuf>>) {
+/// Every file in the folder and its subfolders but those in `skip`, by file name; links to folders
+/// are not followed.
+fn files_below(
+    folder: &Path,
+    skip: &[PathBuf],
+    into: &mut HashMap<std::ffi::OsString, Vec<PathBuf>>,
+) {
     for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
         match entry.file_type() {
-            Ok(t) if t.is_dir() && entry.path() != skip => files_below(&entry.path(), skip, into),
+            Ok(t) if t.is_dir() && !skip.contains(&entry.path()) => {
+                files_below(&entry.path(), skip, into)
+            }
             Ok(t) if t.is_file() => into
                 .entry(entry.file_name())
                 .or_default()
