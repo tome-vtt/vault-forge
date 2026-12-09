@@ -431,6 +431,7 @@ fn convert_is_refused_until_the_game_data_is_downloaded() {
         converter,
     )
     .unwrap();
+    std::fs::create_dir(dir.path().join("vault")).unwrap();
     engine.send(Command::CreateProfile(ProfileDraft {
         name: "Thursday".into(),
         rules: Rules::Dnd5e,
@@ -447,7 +448,7 @@ fn convert_is_refused_until_the_game_data_is_downloaded() {
     assert!(
         events
             .try_iter()
-            .any(|e| matches!(&e, Event::Failed(m) if m == "Download the game data first."))
+            .any(|e| matches!(&e, Event::Failed(m) if m == "Fix the game data address first."))
     );
 }
 
@@ -715,6 +716,80 @@ fn folders_differing_only_in_letter_case_keep_every_new_note_in_a_vault_not_made
     assert!(converted, "{message}");
     assert!(vault.join("Compendium/XPHB.md").is_file());
     assert!(vault.join("compendium/conditions.md").is_file());
+}
+
+#[test]
+fn creating_a_profile_makes_its_vault_folder_not_made_yet() {
+    let address = serve_game_data();
+    let setup = setup(&address);
+    let vault = setup.vault.join("New vault");
+
+    setup.engine.send(Command::CreateProfile(ProfileDraft {
+        name: "Friday".into(),
+        rules: Rules::Dnd5e,
+        address: address.clone(),
+        vault: vault.display().to_string(),
+    }));
+
+    wait(&setup.events, |e| matches!(e, Event::ProfileCreated(_)));
+    assert!(vault.is_dir());
+}
+
+#[test]
+fn a_vault_folder_whose_parent_is_missing_is_refused_and_nothing_is_made() {
+    let address = serve_game_data();
+    let setup = setup(&address);
+    let profile = setup.engine.profiles().remove(0);
+    let parent = setup.vault.join("Typo");
+    let vault = parent.join("New vault");
+    let _ = setup.events.try_iter().count();
+
+    setup
+        .engine
+        .send(Command::SaveProfile(vault_forge_engine::Profile {
+            vault: vault.clone(),
+            ..profile.clone()
+        }));
+
+    let refused = setup.events.try_iter().find_map(|e| match e {
+        Event::Failed(message) => Some(message),
+        _ => None,
+    });
+    let refused = refused.expect("the save is refused");
+    assert!(refused.contains(&parent.display().to_string()), "{refused}");
+    assert!(!parent.exists(), "no folder is made");
+    assert_eq!(setup.engine.profiles()[0].vault, profile.vault);
+}
+
+#[test]
+fn a_vault_typed_without_its_whole_folder_path_is_refused_by_its_name_and_nothing_is_made() {
+    let address = serve_game_data();
+    let setup = setup(&address);
+    let profile = setup.engine.profiles().remove(0);
+    // A bare name has no parent to name; `src` exists in the test's working folder.
+    for typed in [
+        "Thursday vault not made by a test",
+        "src/Thursday vault not made by a test",
+    ] {
+        let vault = std::path::PathBuf::from(typed);
+        let _ = setup.events.try_iter().count();
+
+        setup
+            .engine
+            .send(Command::SaveProfile(vault_forge_engine::Profile {
+                vault: vault.clone(),
+                ..profile.clone()
+            }));
+
+        let refused = setup.events.try_iter().find_map(|e| match e {
+            Event::Failed(message) => Some(message),
+            _ => None,
+        });
+        let refused = refused.expect("the save is refused");
+        assert!(refused.contains(&vault.display().to_string()), "{refused}");
+        assert!(!vault.exists(), "no folder is made for {typed}");
+        assert_eq!(setup.engine.profiles()[0].vault, profile.vault);
+    }
 }
 
 #[cfg(unix)]
@@ -1163,4 +1238,69 @@ fn a_profile_file_without_a_tag_prefix_gains_it_before_a_conversion() {
     assert!(converted, "{message}");
     let note = std::fs::read_to_string(setup.vault.join("compendium/XPHB.md")).unwrap();
     assert!(note.contains("tags: [ttrpg-cli/compendium/XPHB]"), "{note}");
+}
+
+/// Waits for the Engine's answer about the profile's vault folder.
+fn vault_found(setup: &Setup, id: &str) -> bool {
+    let answer = wait(
+        &setup.events,
+        |e| matches!(e, Event::VaultChecked { id: i, .. } if i == id),
+    );
+    matches!(answer, Event::VaultChecked { found: true, .. })
+}
+
+#[test]
+fn a_missing_vault_folder_is_reported_and_holds_convert_until_it_is_back() {
+    let address = serve_game_data();
+    let setup = setup(&address);
+    let id = setup.engine.profiles()[0].id.clone();
+    std::fs::remove_dir(&setup.vault).unwrap();
+
+    setup.engine.send(Command::CheckVault(id.clone()));
+    assert!(!vault_found(&setup, &id));
+    setup.engine.send(Command::Convert(id.clone()));
+    let refused = setup.events.try_iter().find_map(|e| match e {
+        Event::Failed(message) => Some(message),
+        _ => None,
+    });
+    assert_eq!(refused.as_deref(), Some("Find the vault folder first."));
+    assert!(!setup.vault.exists(), "Convert does not make the vault");
+
+    // An unplugged drive: a save that keeps the vault still goes ahead, and makes no folder.
+    choose(&setup, &id, &[]);
+    wait(&setup.events, |e| matches!(e, Event::ProfileSaved(_)));
+    assert!(
+        !setup.vault.exists(),
+        "saving does not make a vault it kept"
+    );
+
+    // Plugged back in: looking again finds it.
+    std::fs::create_dir(&setup.vault).unwrap();
+    setup.engine.send(Command::CheckVault(id.clone()));
+    assert!(vault_found(&setup, &id));
+}
+
+#[test]
+fn choosing_another_vault_folder_makes_it_and_reports_it_is_there() {
+    let address = serve_game_data();
+    let setup = setup(&address);
+    let profile = setup.engine.profiles().remove(0);
+    let elsewhere = setup.vault.with_file_name("elsewhere");
+
+    setup
+        .engine
+        .send(Command::SaveProfile(vault_forge_engine::Profile {
+            vault: elsewhere.clone(),
+            ..profile.clone()
+        }));
+    assert!(vault_found(&setup, &profile.id));
+    assert!(elsewhere.is_dir());
+
+    setup
+        .engine
+        .send(Command::SaveProfile(vault_forge_engine::Profile {
+            vault: setup.vault.clone(),
+            ..profile.clone()
+        }));
+    assert!(vault_found(&setup, &profile.id));
 }

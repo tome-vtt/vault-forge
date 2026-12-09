@@ -76,27 +76,34 @@ impl GameData {
         );
         std::thread::spawn(move || {
             // Sends unless a download (or a release) ran meanwhile, which reports its own state.
-            let report = |state| {
+            let report = |event| {
                 // Held while sending, so a download starting now reports after this.
                 let running = running.lock().unwrap();
                 let current = !running.cancels.contains_key(&address)
                     && running.ended.get(&address) == ended.as_ref();
                 if current {
-                    send(&events, &address, state);
+                    let _ = events.send(event);
                 }
                 current
             };
+            let state = |state| Event::GameData {
+                address: address.clone(),
+                state,
+            };
             let cached = read(&cache, &address);
-            if !report(state_of(cached.as_ref(), false)) {
+            if !report(state(state_of(cached.as_ref(), false))) {
                 return;
             }
             let Ok(head) = downloader::head(&address) else {
-                return; // Offline: the copy already reported stands.
+                // Offline: the copy already reported stands, and the screens say so.
+                let address = address.clone();
+                report(Event::GameDataCheckFailed { address });
+                return;
             };
-            report(match &cached {
+            report(state(match &cached {
                 Some(c) => state_of(Some(c), is_newer(c, &head)),
                 None => DataState::Missing { size: head.size },
-            });
+            }));
         });
     }
 

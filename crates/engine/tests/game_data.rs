@@ -183,7 +183,8 @@ fn create(engine: &Engine, events: &Receiver<Event>, name: &str, address: &str) 
         name: name.into(),
         rules: Rules::Dnd5e,
         address: address.into(),
-        vault: "/vaults/thursday".into(),
+        // A folder that is there, so Convert looks past the vault to the game data.
+        vault: std::env::temp_dir().display().to_string(),
     }));
     let id = events
         .try_iter()
@@ -386,16 +387,16 @@ fn switching_images_off_mid_download_stops_it_and_leaves_no_partial_folder() {
     data.insert(images.clone(), stopping);
     assert!(saved.is_downloading(&data));
     assert_eq!(
-        saved.convert_blocker(&data, None),
-        Some("Wait for the download to finish.")
+        saved.convert_blocker(&data, true, None),
+        Some("Waiting for the game data download to finish.")
     );
     // Nothing reports it running again once it is stopping.
     let stopped = wait(&events, &images, |_| true);
     assert_eq!(stopped, DataState::Missing { size: None });
     data.insert(images.clone(), stopped);
     assert_ne!(
-        saved.convert_blocker(&data, None),
-        Some("Wait for the download to finish.")
+        saved.convert_blocker(&data, true, None),
+        Some("Waiting for the game data download to finish.")
     );
     // The Engine's own refusal ends too, once the download has stopped.
     engine.send(Command::Convert(saved.id.clone()));
@@ -438,7 +439,10 @@ fn convert_waits_for_switched_off_images_to_stop_downloading() {
         Event::Failed(message) => Some(message),
         _ => None,
     });
-    assert_eq!(refused.as_deref(), Some("Wait for the download to finish."));
+    assert_eq!(
+        refused.as_deref(),
+        Some("Waiting for the game data download to finish.")
+    );
 }
 
 #[test]
@@ -460,7 +464,10 @@ fn convert_is_refused_while_the_profiles_game_data_is_downloading() {
         Event::Failed(message) => Some(message.as_str()),
         _ => None,
     });
-    assert_eq!(refused, Some("Wait for the download to finish."));
+    assert_eq!(
+        refused,
+        Some("Waiting for the game data download to finish.")
+    );
     assert!(
         !after
             .iter()
@@ -497,7 +504,7 @@ fn another_profiles_cancelled_images_download_does_not_hold_back_convert() {
         Event::Failed(message) => Some(message),
         _ => None,
     });
-    assert_eq!(refused.as_deref(), Some("Download the game data first."));
+    assert_eq!(refused.as_deref(), Some("Fix the game data address first."));
 }
 
 #[test]
@@ -576,8 +583,8 @@ fn switching_images_off_leaves_another_profiles_images_download_running() {
         .unwrap();
     assert!(!sunday.is_downloading(&data));
     assert_ne!(
-        sunday.convert_blocker(&data, None),
-        Some("Wait for the download to finish.")
+        sunday.convert_blocker(&data, true, None),
+        Some("Waiting for the game data download to finish.")
     );
     engine.send(Command::CancelDownload(thursday.id));
     wait(&events, &images, |s| bytes(s) == 0);
@@ -669,6 +676,59 @@ fn a_changed_archive_is_reported_as_newer_but_downloaded_only_on_update() {
         |s| matches!(s, DataState::Ready { books, .. } if books.len() == 6),
     );
     assert!(matches!(updated, DataState::Ready { newer: false, .. }));
+}
+
+#[test]
+fn a_game_data_check_that_cannot_reach_the_server_says_so_and_the_copy_still_converts() {
+    let server = Server::start();
+    let address = server.put("/data.zip", game_data(3, 2));
+    let dir = tempfile::tempdir().unwrap();
+    let (engine, events) = start(dir.path());
+    let profile = create(&engine, &events, "Thursday", &address);
+    engine.send(Command::DownloadGameData(profile.clone()));
+    wait(&events, &address, ready);
+    // The server is gone, as with no internet connection.
+    server.files.lock().unwrap().clear();
+
+    engine.send(Command::CheckGameData(profile.id.clone()));
+
+    let mut copy = None;
+    loop {
+        match events.recv_timeout(Duration::from_secs(30)).unwrap() {
+            Event::GameData { address: a, state } if a == address => copy = Some(state),
+            Event::GameDataCheckFailed { address: a } if a == address => break,
+            Event::Failed(message) => panic!("{message}"),
+            _ => {}
+        }
+    }
+    let copy = copy.expect("the copy is reported first");
+    assert!(copy.can_convert(), "{copy:?}");
+    assert_eq!(books(copy), 5);
+}
+
+#[test]
+fn a_game_data_check_the_server_answers_reports_no_failure() {
+    let server = Server::start();
+    let address = server.put("/data.zip", game_data(1, 0));
+    let dir = tempfile::tempdir().unwrap();
+    let (engine, events) = start(dir.path());
+    let profile = create(&engine, &events, "Thursday", &address);
+    engine.send(Command::DownloadGameData(profile.clone()));
+    wait(&events, &address, ready);
+    let (go, answered) = server.hold_next_head();
+
+    engine.send(Command::CheckGameData(profile.id));
+    go.send(()).unwrap();
+    answered.recv_timeout(Duration::from_secs(30)).unwrap();
+    // The check's last report follows the server's answer.
+    wait(&events, &address, ready);
+    wait(&events, &address, ready);
+
+    assert!(
+        !events
+            .try_iter()
+            .any(|e| matches!(e, Event::GameDataCheckFailed { .. }))
+    );
 }
 
 #[test]
@@ -805,7 +865,7 @@ fn an_address_is_refused_for_book_images_when_it_is_game_data_and_the_other_way_
         name: "Friday".into(),
         rules: Rules::Dnd5e,
         address: images,
-        vault: "/vaults/friday".into(),
+        vault: std::env::temp_dir().display().to_string(),
     }));
     assert!(events.try_iter().any(|e| matches!(e, Event::Failed(_))));
     assert_eq!(engine.profiles().len(), 1);

@@ -5,5 +5,20 @@
       "maxFindings": 5,
       "maxChars": 8000
     }
+  },
+  "detector": {
+    "ignoreRules": [],
+    "ignoreFiles": [],
+    "ignoreValues": [
+      {
+        "rule": "marquee",
+        "value": "*",
+        "files": [
+          "docs/design/profile-overview/index.html"
+        ],
+        "createdAt": "2026-12-09T18:44:26.339Z",
+        "reason": "Claude: .track is an indeterminate progress bar shown only while work runs, copied from the approved main-window demo; it stills under prefers-reduced-motion"
+      }
+    ]
   }
 }

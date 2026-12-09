@@ -1,6 +1,6 @@
 //! The screens: the sidebar, New profile, the profile view, Obsidian setup and About. They only
 //! ask the Engine.
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::Receiver;
 use std::time::{Instant, SystemTime};
 
@@ -14,6 +14,7 @@ use crate::books::BooksSection;
 use crate::game_data::GameDataSection;
 use crate::last_run::{self, LastRunView};
 use crate::new_profile::NewProfile;
+use crate::overview::{self, Section};
 use crate::setup::SetupSections;
 use crate::{about, file_manager, obsidian_setup, theme};
 
@@ -41,12 +42,15 @@ enum Dialog {
     },
 }
 
-/// The profile view's tabs.
-#[derive(PartialEq)]
+/// The profile view's tabs, in their order.
+#[derive(Clone, Copy, PartialEq)]
 enum Tab {
-    Setup,
+    Overview,
+    Settings,
     Run,
 }
+
+const TABS: [Tab; 3] = [Tab::Overview, Tab::Settings, Tab::Run];
 
 /// The conversion running in the app, from the Engine's events.
 struct Running {
@@ -80,6 +84,16 @@ pub struct App {
     /// The profile whose last conversion ended, whether it converted, and the sentence saying how.
     ended: Option<(String, bool, String)>,
     tab: Tab,
+    /// The chosen tab takes the keyboard focus on the next frame, after an arrow key moved to it.
+    focus_tab: bool,
+    /// Settings' More settings is unfolded.
+    more_settings: bool,
+    /// The Settings section to bring into view on the next frame.
+    goto: Option<Section>,
+    /// The addresses whose last game data check could not reach the server.
+    check_failed: HashSet<String>,
+    /// The profiles whose vault folder the Engine last found missing.
+    vault_missing: HashSet<String>,
     /// The open profile's last run, as the Engine last read it.
     last_run: Option<(String, Option<LastRun>)>,
     last_run_view: LastRunView,
@@ -136,7 +150,12 @@ impl App {
             last_open: None,
             running: None,
             ended: None,
-            tab: Tab::Setup,
+            tab: Tab::Overview,
+            focus_tab: false,
+            more_settings: false,
+            goto: None,
+            check_failed: HashSet::new(),
+            vault_missing: HashSet::new(),
             last_run: None,
             last_run_view: LastRunView::default(),
             os_theme,
@@ -189,7 +208,23 @@ impl App {
                     self.saved = Some(id);
                 }
                 Event::GameData { address, state } => {
+                    self.check_failed.remove(&address);
                     self.data.insert(address, state);
+                }
+                Event::GameDataCheckFailed { address } => {
+                    self.check_failed.insert(address);
+                }
+                Event::VaultChecked { id, vault, found } => {
+                    // A slow answer for a vault the profile has since left is out of date.
+                    let profiles = self.engine.profiles();
+                    if !profiles.iter().any(|p| p.id == id && p.vault == vault) {
+                        continue;
+                    }
+                    if found {
+                        self.vault_missing.remove(&id);
+                    } else {
+                        self.vault_missing.insert(id);
+                    }
                 }
                 Event::Failed(message) => {
                     // The quiet "Saved" note must not sit over a change that was refused.
@@ -198,7 +233,7 @@ impl App {
                 }
                 Event::ConversionStarted(id) => {
                     self.ended = None;
-                    self.tab = Tab::Run;
+                    self.tab = Tab::Overview;
                     self.running = Some(Running {
                         id,
                         started: Instant::now(),
@@ -463,7 +498,12 @@ impl App {
             self.game_data = Some(GameDataSection::new(profile));
             self.setup = Some(SetupSections::new(profile));
             self.saved = None;
+            // A profile opens on its Overview, More settings folded.
+            self.tab = Tab::Overview;
+            self.more_settings = false;
+            self.goto = None;
             self.engine.send(Command::CheckGameData(profile.id.clone()));
+            self.engine.send(Command::CheckVault(profile.id.clone()));
         }
         // Another game's books start a fresh search.
         if self
@@ -488,40 +528,17 @@ impl App {
         let run = self.last_run.as_ref().and_then(|(_, run)| run.clone());
         let converting = self.running.as_ref().map(|r| r.id.as_str());
         let here = converting == Some(profile.id.as_str());
-        let n = profile.book_count();
-        let books = format!("{n} book{}", if n == 1 { "" } else { "s" });
-        let mut convert = false;
-        ui.horizontal(|ui| {
-            ui.vertical(|ui| {
-                ui.heading(&profile.name);
-                let rules = rules_name(profile.rules);
-                if here {
-                    let vault = profile.vault.display();
-                    ui.label(format!("{rules} · converting {books} into {vault}"));
-                } else {
-                    let last = last_run::subtitle(run.as_ref(), SystemTime::now());
-                    ui.label(format!("{rules} · {books} · {last}"));
-                }
-            });
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if here {
-                    theme::primary_button(ui, false, "Converting…");
-                    if ui.button("Cancel").clicked() {
-                        let id = profile.id.clone();
-                        self.engine.send(Command::CancelConversion(id));
-                    }
-                } else {
-                    let blocker = profile.convert_blocker(&self.data, converting);
-                    let label = format!("Convert {books}");
-                    convert = theme::primary_button(ui, blocker.is_none(), &label).clicked();
-                    if let Some(reason) = blocker {
-                        ui.weak(reason);
-                    }
-                }
-            });
-        });
+        let vault_missing = self.vault_missing.contains(&profile.id);
+        let blocker = (!here)
+            .then(|| profile.convert_blocker(&self.data, !vault_missing, converting))
+            .flatten();
+        let (convert, cancel) = self.title_row(ui, profile, run.as_ref(), here, blocker);
         if convert {
             self.convert(profile);
+        }
+        if cancel {
+            let id = profile.id.clone();
+            self.engine.send(Command::CancelConversion(id));
         }
         // The Last run tab says how a conversion ended; this line is for what it cannot, a cancel.
         let ended = self.ended.as_ref().filter(|e| e.0 == profile.id);
@@ -545,16 +562,41 @@ impl App {
             } else {
                 24.0
             };
-            if theme::tab(ui, self.tab == Tab::Setup, "Setup", |_| {}).clicked() {
-                self.tab = Tab::Setup;
+            let mut moved = None;
+            for (i, tab) in TABS.into_iter().enumerate() {
+                let chosen = self.tab == tab;
+                let response = match tab {
+                    Tab::Overview => theme::tab(ui, chosen, "Overview", |_| {}),
+                    Tab::Settings => theme::tab(ui, chosen, "Settings", |_| {}),
+                    Tab::Run => theme::tab(ui, chosen, "Last run", |ui| {
+                        last_run::pill(ui, run.as_ref(), here);
+                    }),
+                };
+                if chosen && std::mem::take(&mut self.focus_tab) {
+                    response.request_focus();
+                }
+                if response.clicked() {
+                    moved = Some(tab);
+                }
+                // Arrow keys move between the tabs, as tabs do in a desktop app.
+                if response.has_focus() {
+                    let step = ui.input(|i| {
+                        if i.key_pressed(egui::Key::ArrowRight) {
+                            Some(1)
+                        } else if i.key_pressed(egui::Key::ArrowLeft) {
+                            Some(TABS.len() - 1)
+                        } else {
+                            None
+                        }
+                    });
+                    if let Some(step) = step {
+                        moved = Some(TABS[(i + step) % TABS.len()]);
+                        self.focus_tab = true;
+                    }
+                }
             }
-            let chosen = self.tab == Tab::Run;
-            if theme::tab(ui, chosen, "Last run", |ui| {
-                last_run::pill(ui, run.as_ref(), here);
-            })
-            .clicked()
-            {
-                self.tab = Tab::Run;
+            if let Some(tab) = moved {
+                self.tab = tab;
             }
         });
         let under = tabs.response.rect.bottom() - 0.5;
@@ -575,30 +617,204 @@ impl App {
             }
             return;
         }
+        if self.tab == Tab::Overview {
+            let status = overview::Status {
+                profile,
+                data: self.data.get(&profile.address),
+                check_failed: self.check_failed.contains(&profile.address),
+                vault_missing,
+                run: run.as_ref(),
+                converting: self.running.as_ref().filter(|_| here).map(|r| {
+                    let step = r
+                        .log
+                        .last()
+                        .map_or("Starting the converter", String::as_str);
+                    (step, r.started.elapsed())
+                }),
+            };
+            let action = egui::ScrollArea::vertical()
+                .show(ui, |ui| overview::show(ui, &status))
+                .inner;
+            if let Some(action) = action {
+                self.overview_action(action, profile);
+            }
+            return;
+        }
+        let goto = self.goto.take();
         egui::ScrollArea::vertical().show(ui, |ui| {
+            // Brings the section `goto` names into view once it is drawn.
+            let into_view = |ui: &mut egui::Ui, top: f32, section| {
+                if goto == Some(section) {
+                    let rect = egui::Rect::from_x_y_ranges(ui.max_rect().x_range(), top..=top);
+                    ui.scroll_to_rect(rect, Some(egui::Align::TOP));
+                }
+            };
+            let top = ui.cursor().top();
             if let Some(section) = &mut self.game_data {
                 section.show(ui, &self.engine, profile, &self.data);
             }
+            into_view(ui, top, Section::GameData);
             ui.add_space(24.0);
+            let top = ui.cursor().top();
             if let Some(section) = &mut self.books {
+                section.focus_search |= goto == Some(Section::Books);
                 section.show(ui, &self.engine, profile, &self.data);
             }
+            into_view(ui, top, Section::Books);
             ui.add_space(24.0);
+            let top = ui.cursor().top();
             if let Some(sections) = &mut self.setup {
-                sections.show(ui, &self.engine, profile);
+                sections.focus_vault |= goto == Some(Section::Vault);
+                sections.show_vault(ui, &self.engine, profile);
             }
+            into_view(ui, top, Section::Vault);
             ui.add_space(24.0);
-            self.profile_file(ui, profile);
+            if more_settings(ui, &mut self.more_settings) {
+                if let Some(sections) = &mut self.setup {
+                    sections.show_more(ui, profile, &self.engine);
+                }
+                ui.add_space(24.0);
+                self.profile_file(ui, profile);
+            }
         });
+    }
+
+    /// The profile's name and what it holds, beside Convert (or Cancel while converting) with
+    /// the plain reason Convert is greyed under it. Returns whether Convert and Cancel were
+    /// pressed.
+    fn title_row(
+        &self,
+        ui: &mut egui::Ui,
+        profile: &Profile,
+        run: Option<&LastRun>,
+        here: bool,
+        blocker: Option<&str>,
+    ) -> (bool, bool) {
+        let n = profile.book_count();
+        let books = format!("{n} book{}", if n == 1 { "" } else { "s" });
+        let (mut convert, mut cancel) = (false, false);
+        let phone = ui.ctx().content_rect().width() <= theme::PHONE;
+        let names = |ui: &mut egui::Ui| {
+            ui.add(egui::Label::new(egui::RichText::new(&profile.name).heading()).wrap());
+            let rules = rules_name(profile.rules);
+            let sub = if here {
+                format!("{rules} · converting {books}")
+            } else {
+                let last = last_run::subtitle(run, SystemTime::now());
+                format!("{rules} · {books} · {last}")
+            };
+            ui.add(egui::Label::new(egui::RichText::new(sub).weak()).wrap());
+        };
+        let mut actions = |ui: &mut egui::Ui| {
+            let layout = match phone {
+                true => egui::Layout::left_to_right(egui::Align::Min),
+                false => egui::Layout::right_to_left(egui::Align::Min),
+            };
+            let button = ui
+                .with_layout(layout, |ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    if here {
+                        // Left to right on a phone: Cancel, then the greyed button.
+                        if phone {
+                            cancel = ui.button("Cancel").clicked();
+                        }
+                        theme::primary_button(ui, false, "Converting…");
+                        if !phone {
+                            cancel = ui.button("Cancel").clicked();
+                        }
+                        return None;
+                    }
+                    let label = if n == 0 {
+                        "Convert".to_owned()
+                    } else {
+                        format!("Convert {books}")
+                    };
+                    let button = theme::primary_button(ui, blocker.is_none(), &label);
+                    convert = button.clicked();
+                    Some(button.id)
+                })
+                .inner;
+            // Always drawn, so screen readers hear the reason each time it changes.
+            let reason = blocker.filter(|_| !here).unwrap_or("");
+            let width = if phone { ui.available_width() } else { 260.0 };
+            let align = if phone {
+                egui::Align::Min
+            } else {
+                egui::Align::Max
+            };
+            let column = egui::Layout::top_down(align);
+            let why = ui
+                .allocate_ui_with_layout(egui::vec2(width, 0.0), column, |ui| {
+                    ui.add_space(8.0 - ui.spacing().item_spacing.y);
+                    let text = egui::RichText::new(reason).small().weak();
+                    ui.add(egui::Label::new(text).wrap())
+                })
+                .inner;
+            ui.ctx().accesskit_node_builder(why.id, |node| {
+                node.set_live(egui::accesskit::Live::Polite);
+            });
+            if let Some(button) = button {
+                ui.ctx().accesskit_node_builder(button, |node| {
+                    node.push_described_by(why.id.accesskit_id());
+                });
+            }
+        };
+        if phone {
+            ui.vertical(|ui| {
+                names(ui);
+                ui.add_space(12.0);
+                actions(ui);
+            });
+        } else {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                ui.spacing_mut().item_spacing.x = 16.0;
+                ui.with_layout(egui::Layout::top_down(egui::Align::Max), |ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    actions(ui);
+                });
+                ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+                    ui.spacing_mut().item_spacing.y = 4.0;
+                    names(ui);
+                });
+            });
+        }
+        (convert, cancel)
+    }
+
+    fn overview_action(&mut self, action: overview::Action, profile: &Profile) {
+        let id = profile.id.clone();
+        let command = match action {
+            overview::Action::Settings(section) => return self.open_settings(section),
+            overview::Action::LastRun => {
+                self.tab = Tab::Run;
+                return;
+            }
+            overview::Action::OpenInObsidian => {
+                return self.last_run_action(last_run::Action::OpenInObsidian, profile);
+            }
+            overview::Action::CheckForUpdate => Command::CheckGameData(id),
+            overview::Action::Update => Command::DownloadGameData(profile.clone()),
+            overview::Action::CancelDownload => Command::CancelDownload(id),
+            overview::Action::LookForVault => Command::CheckVault(id),
+        };
+        self.engine.send(command);
+    }
+
+    /// Opens the Settings tab at the section; the game data's address field takes the focus.
+    fn open_settings(&mut self, section: Section) {
+        self.tab = Tab::Settings;
+        self.goto = Some(section);
+        if section == Section::GameData
+            && let Some(data) = &mut self.game_data
+        {
+            data.focus_address = true;
+        }
     }
 
     fn last_run_action(&mut self, action: last_run::Action, profile: &Profile) {
         let opened = match action {
             last_run::Action::Fix(Fix::DownloadAddress) => {
-                self.tab = Tab::Setup;
-                if let Some(section) = &mut self.game_data {
-                    section.focus_address = true;
-                }
+                self.open_settings(Section::GameData);
                 Ok(())
             }
             last_run::Action::Fix(Fix::Vault) | last_run::Action::ShowFolder => {
@@ -797,6 +1013,61 @@ impl App {
             self.dialog = None;
         }
     }
+}
+
+/// Settings' fold over the sections set once: a rule, then a chevron, "More settings" and what it
+/// holds, the whole row pressable. Returns whether it is open.
+fn more_settings(ui: &mut egui::Ui, open: &mut bool) -> bool {
+    let p = theme::palette(ui);
+    let width = ui.available_width();
+    let galley = |ui: &egui::Ui, text: egui::RichText, wrap: f32| {
+        egui::WidgetText::from(text).into_galley(
+            ui,
+            Some(egui::TextWrapMode::Wrap),
+            wrap,
+            egui::TextStyle::Body,
+        )
+    };
+    // The chevron's 18 before the title, as the demo's 6px mark and its margins take.
+    let title = galley(ui, theme::medium("More settings").size(16.0), width - 18.0);
+    let holds = "Homebrew, note options, templates, profile file";
+    let rest = (width - 18.0 - title.size().x - 12.0).max(80.0);
+    let holds = galley(ui, egui::RichText::new(holds), rest);
+    let height = title.size().y.max(holds.size().y) + 40.0;
+    let size = egui::vec2(width, height);
+    let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
+    if response.clicked() {
+        *open = !*open;
+    }
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "More settings"));
+    ui.ctx().accesskit_node_builder(response.id, |node| {
+        node.set_expanded(*open);
+    });
+    let painter = ui.painter();
+    painter.hline(
+        rect.x_range(),
+        rect.top() + 0.5,
+        egui::Stroke::new(1.0, p.rule),
+    );
+    let ink = if response.hovered() { p.accent } else { p.text };
+    let middle = rect.top() + 20.0 + title.size().y / 2.0;
+    let x = rect.left() + 5.0;
+    // Right when folded, down when open, as the demo turns it.
+    let chevron = match *open {
+        false => [(-1.5, -3.0), (1.5, 0.0), (-1.5, 3.0)],
+        true => [(-3.0, -1.5), (0.0, 1.5), (3.0, -1.5)],
+    };
+    let points = chevron
+        .map(|(dx, dy)| egui::pos2(x + dx, middle + dy))
+        .to_vec();
+    painter.add(egui::Shape::line(points, egui::Stroke::new(1.5, ink)));
+    // The note sits on the title's baseline.
+    let title_top = rect.top() + 20.0;
+    let holds_top = title_top + (title.size().y - holds.size().y).max(0.0) * 0.75;
+    let holds_x = rect.left() + 18.0 + title.size().x + 12.0;
+    painter.galley_with_override_text_color(egui::pos2(rect.left() + 18.0, title_top), title, ink);
+    painter.galley_with_override_text_color(egui::pos2(holds_x, holds_top), holds, p.muted);
+    *open
 }
 
 /// The running conversion: the step the converter is on, the time so far and its live log.
@@ -1065,7 +1336,8 @@ mod tests {
                 .accesskit_node()
                 .is_disabled()
         );
-        harness.state_mut().new_profile.draft.vault = "/vault".into();
+        harness.state_mut().new_profile.draft.vault =
+            dir.path().join("vault").display().to_string();
         harness.run();
         assert!(
             !harness
@@ -1083,7 +1355,7 @@ mod tests {
             name: "Thursday campaign".into(),
             rules: Rules::Pf2e,
             address: "https://example.test/data.zip".into(),
-            vault: "/vault".into(),
+            vault: dir.path().join("vault").display().to_string(),
         };
         harness.run();
         harness.get_by_label("Create profile").click();
@@ -1094,7 +1366,8 @@ mod tests {
         harness.get_by_label("Thursday campaign PF2e");
     }
 
-    /// The app on one profile, with the test sending the events the Engine would.
+    /// The app on one profile's Settings tab, More settings open, with the test sending the
+    /// events the Engine would.
     fn harness_on_profile(
         dir: &std::path::Path,
         width: f32,
@@ -1108,13 +1381,43 @@ mod tests {
         dir: &std::path::Path,
         width: f32,
     ) -> (Harness<'static, App>, Sender<Event>, Receiver<Event>) {
+        let (mut harness, events, heard) = harness_on_overview_heard(dir, width);
+        on_settings(&mut harness);
+        (harness, events, heard)
+    }
+
+    /// Opens the profile's Settings tab with More settings unfolded, every section showing.
+    fn on_settings(harness: &mut Harness<'_, App>) {
+        harness.run();
+        harness
+            .get_by_role_and_label(egui::accesskit::Role::Tab, "Settings")
+            .click();
+        harness.run();
+        harness.get_by_label("More settings").click_accesskit();
+        harness.run();
+    }
+
+    /// The app on one profile as it opens, on its Overview.
+    fn harness_on_overview(
+        dir: &std::path::Path,
+        width: f32,
+    ) -> (Harness<'static, App>, Sender<Event>) {
+        let (harness, events, _) = harness_on_overview_heard(dir, width);
+        (harness, events)
+    }
+
+    /// As `harness_on_overview`, also handing the test the Engine's own events.
+    fn harness_on_overview_heard(
+        dir: &std::path::Path,
+        width: f32,
+    ) -> (Harness<'static, App>, Sender<Event>, Receiver<Event>) {
         let (engine, heard) = Engine::start(dir.to_path_buf(), dir.join("local")).unwrap();
         engine.send(Command::CreateProfile(ProfileDraft {
             name: "Thursday".into(),
             rules: Rules::Dnd5e,
             // Nothing listens there, so the check on opening fails at once and quietly.
             address: "http://127.0.0.1:1/data.zip".into(),
-            vault: "/vault".into(),
+            vault: dir.join("vault").display().to_string(),
         }));
         let (events, received) = std::sync::mpsc::channel();
         let harness = Harness::builder()
@@ -1174,19 +1477,23 @@ mod tests {
             .find(|n| {
                 n.accesskit_node()
                     .label()
-                    .is_some_and(|l| l.starts_with("Convert "))
+                    .is_some_and(|l| l == "Convert" || l.starts_with("Convert "))
             })
             .unwrap()
             .accesskit_node()
             .is_disabled()
     }
 
-    /// Whether the Engine was sent Convert: the test's Engine has no game data of its own, so
-    /// it refuses every Convert this way.
+    /// Whether the Engine was sent Convert: the test's Engine has no game data of its own, so it
+    /// refuses every Convert one of these ways.
     fn convert_sent(heard: &Receiver<Event>) -> bool {
+        let refusals = [
+            "Find the vault folder first.",
+            "Fix the game data address first.",
+        ];
         heard
             .try_iter()
-            .any(|e| matches!(&e, Event::Failed(m) if m == "Download the game data first."))
+            .any(|e| matches!(&e, Event::Failed(m) if refusals.contains(&m.as_str())))
     }
 
     /// Chooses the first of `five_books` and saves the profile, as ticking it would.
@@ -1216,8 +1523,8 @@ mod tests {
         };
 
         game_data(&events, DataState::Missing { size: None });
-        held(&mut harness, "Download the game data first.");
-        harness.get_by_label("Convert 0 books");
+        held(&mut harness, "Fix the game data address first.");
+        harness.get_by_label("Convert");
 
         game_data(&events, ready());
         held(&mut harness, "Choose at least one book first.");
@@ -1232,13 +1539,248 @@ mod tests {
             elapsed: Duration::ZERO,
         };
         game_data(&events, downloading);
-        held(&mut harness, "Wait for the download to finish.");
+        held(
+            &mut harness,
+            "Waiting for the game data download to finish.",
+        );
 
         game_data(&events, ready());
         events
             .send(Event::ConversionStarted("friday".into()))
             .unwrap();
         held(&mut harness, "Another profile is converting.");
+    }
+
+    fn tab_chosen(harness: &Harness<'_, App>, label: &str) -> bool {
+        harness
+            .get_by_role_and_label(egui::accesskit::Role::Tab, label)
+            .accesskit_node()
+            .toggled()
+            == Some(egui::accesskit::Toggled::True)
+    }
+
+    #[test]
+    fn a_profile_opens_on_its_overview_and_arrow_keys_move_between_the_tabs() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut harness, events) = harness_on_overview(dir.path(), 1280.0);
+        game_data(&events, ready());
+        harness.run();
+
+        assert!(tab_chosen(&harness, "Overview"));
+        harness.get_by_label("Up to date");
+        harness.get_by_label(
+            "Converting works in a separate folder. Your vault changes only when it succeeds.",
+        );
+        assert!(harness.query_by_label("Game rules").is_none());
+
+        harness
+            .get_by_role_and_label(egui::accesskit::Role::Tab, "Overview")
+            .focus();
+        harness.run();
+        harness.key_press(egui::Key::ArrowRight);
+        harness.run();
+        assert!(tab_chosen(&harness, "Settings"));
+        harness.get_by_label("Game rules");
+        harness.key_press(egui::Key::ArrowRight);
+        harness.run();
+        assert!(tab_chosen(&harness, "Last run"));
+        harness.key_press(egui::Key::ArrowRight);
+        harness.run();
+        assert!(tab_chosen(&harness, "Overview"), "wraps round");
+        harness.key_press(egui::Key::ArrowLeft);
+        harness.run();
+        assert!(tab_chosen(&harness, "Last run"));
+    }
+
+    #[test]
+    fn a_greyed_convert_says_why_in_one_line_screen_readers_hear() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut harness, events) = harness_on_overview(dir.path(), 1280.0);
+        let why = |harness: &mut Harness<'_, App>, reason: &str| {
+            harness.run_steps(2);
+            assert!(convert_disabled(harness), "held: {reason}");
+            let line = harness.get_by_label(reason);
+            let live = line.accesskit_node().live();
+            assert_eq!(live, egui::accesskit::Live::Polite, "{reason}");
+        };
+
+        game_data(&events, DataState::NotGameData);
+        why(&mut harness, "Fix the game data address first.");
+        harness.get_by_role_and_label(egui::accesskit::Role::Button, "Convert");
+
+        game_data(&events, ready());
+        why(&mut harness, "Choose at least one book first.");
+
+        let downloading = DataState::Downloading {
+            bytes: 0,
+            elapsed: Duration::ZERO,
+        };
+        game_data(&events, downloading);
+        why(
+            &mut harness,
+            "Waiting for the game data download to finish.",
+        );
+
+        game_data(&events, ready());
+        let id = harness.state().engine.profiles()[0].id.clone();
+        let vault = dir.path().join("vault");
+        events
+            .send(Event::VaultChecked {
+                id,
+                vault,
+                found: false,
+            })
+            .unwrap();
+        why(&mut harness, "Find the vault folder first.");
+    }
+
+    #[test]
+    fn a_profile_never_converted_shows_numbered_steps_that_open_settings_at_their_section() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut harness, events) = harness_on_overview(dir.path(), 1280.0);
+        game_data(&events, ready());
+        harness.run();
+
+        harness.get_by_label("Game data, done");
+        harness.get_by_label("Books, to do");
+        harness.get_by_label("Vault, done");
+        harness.get_by_label("No books chosen yet");
+        harness.get_by_label("Press Convert when the steps above are done.");
+
+        harness.get_by_label("Choose books").click();
+        harness.run();
+        assert!(tab_chosen(&harness, "Settings"));
+        let book = harness.get_by_label("Book 1");
+        assert!(book.rect().top() >= 0.0 && book.rect().bottom() <= 820.0);
+
+        harness
+            .get_by_role_and_label(egui::accesskit::Role::Tab, "Overview")
+            .click();
+        harness.run();
+        harness.get_by_label("Change vault").click();
+        harness.run();
+        assert!(tab_chosen(&harness, "Settings"));
+        let vault = harness.get_by_label("Vault folder");
+        assert!(vault.rect().top() >= 0.0 && vault.rect().bottom() <= 820.0);
+
+        // The game data step's button opens Settings too, at its address.
+        harness
+            .get_by_role_and_label(egui::accesskit::Role::Tab, "Overview")
+            .click();
+        harness.run();
+        harness.get_by_label("Check for update").click();
+        harness.run();
+        assert!(tab_chosen(&harness, "Settings"));
+        let input = egui::accesskit::Role::TextInput;
+        let address = harness
+            .get_all_by_value("http://127.0.0.1:1/data.zip")
+            .find(|n| n.accesskit_node().role() == input)
+            .unwrap();
+        assert!(address.is_focused());
+    }
+
+    #[test]
+    fn a_missing_vault_says_so_on_the_overview_with_look_again_and_choose_vault() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut harness, events) = harness_on_overview(dir.path(), 1280.0);
+        game_data(&events, ready());
+        let id = harness.state().engine.profiles()[0].id.clone();
+        // A late answer for a vault the profile has left changes nothing.
+        let old = Event::VaultChecked {
+            id: id.clone(),
+            vault: "/unplugged".into(),
+            found: false,
+        };
+        events.send(old).unwrap();
+        harness.run();
+        assert!(harness.query_by_label("Can't find it").is_none());
+
+        let vault = dir.path().join("vault");
+        events
+            .send(Event::VaultChecked {
+                id,
+                vault,
+                found: false,
+            })
+            .unwrap();
+        harness.run();
+
+        harness.get_by_label("Can't find it");
+        harness.get_by_label("Vault, to do");
+        harness.get_by_label("Look again");
+        harness.get_by_label("Choose vault");
+    }
+
+    #[test]
+    fn a_game_data_check_that_failed_says_the_data_still_works_and_convert_stays_usable() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut harness, events) = harness_on_overview(dir.path(), 1280.0);
+        game_data(&events, ready());
+        choose_a_book(&harness);
+        let address = "http://127.0.0.1:1/data.zip".into();
+        events.send(Event::GameDataCheckFailed { address }).unwrap();
+        harness.run();
+
+        harness.get_by_label("Couldn't check");
+        harness.get_by_label(
+            "No internet connection. The data you already have still works, so you can convert.",
+        );
+        harness.get_by_label("Try again");
+        assert!(!convert_disabled(&harness));
+    }
+
+    #[test]
+    fn settings_folds_the_rarely_changed_sections_under_more_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut harness, _events) = harness_on_overview(dir.path(), 1280.0);
+        harness
+            .get_by_role_and_label(egui::accesskit::Role::Tab, "Settings")
+            .click();
+        harness.run();
+
+        harness.get_by_label("Game rules");
+        harness.get_by_label("Vault folder");
+        assert!(harness.query_by_label("Homebrew").is_none());
+        assert!(harness.query_by_label("Profile file").is_none());
+
+        let more = harness.get_by_label("More settings");
+        assert_eq!(more.accesskit_node().data().is_expanded(), Some(false));
+        more.click_accesskit();
+        harness.run();
+        harness.get_by_label("Homebrew");
+        // Its heading and its field.
+        assert_eq!(harness.get_all_by_label("Profile file").count(), 2);
+    }
+
+    #[test]
+    fn long_names_wrap_inside_a_900_wide_window() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut harness, events) = harness_on_overview(dir.path(), 900.0);
+        let long = "Die Gruft der vergessenen Könige – Mittwochsrunde mit den Leuten aus der Uni";
+        let mut profile = harness.state().engine.profiles().remove(0);
+        profile.vault = "/Die Gruft der vergessenen Könige – Kampagnenarchiv 2026 (über OneDrive \
+                         geteilt mit der ganzen Gruppe)"
+            .into();
+        let (id, name) = (profile.id.clone(), long.to_owned());
+        harness.state().engine.send(Command::SaveProfile(profile));
+        harness
+            .state()
+            .engine
+            .send(Command::RenameProfile { id, name });
+        game_data(&events, ready());
+        harness.run();
+
+        for node in harness.get_all_by_role(egui::accesskit::Role::Button) {
+            assert!(
+                node.rect().right() <= 900.0,
+                "{:?}",
+                node.accesskit_node().label()
+            );
+        }
+        // The title and the top bar both name it.
+        for name in harness.get_all_by_label(long) {
+            assert!(name.rect().right() <= 900.0, "{:?}", name.rect());
+        }
     }
 
     #[test]
@@ -1401,6 +1943,18 @@ mod tests {
             events.send(Event::ConversionLog { id, line }).unwrap();
         }
         harness.run_steps(2);
+        // Converting shows on the Overview, without the promise line it repeats.
+        assert!(tab_chosen(&harness, "Overview"));
+        harness.get_by_label("Converting");
+        harness.get_by_label_contains("Writing compendium/spells · ");
+        harness.get_by_label(
+            "Working in a separate folder. Your vault changes only when this finishes.",
+        );
+        let promise =
+            "Converting works in a separate folder. Your vault changes only when it succeeds.";
+        assert!(harness.query_by_label(promise).is_none());
+        harness.get_by_label("See progress").click();
+        harness.run_steps(2);
         harness.get_by_label(
             "No notes written yet. The converter does not report a total, so there is no \
              percentage.",
@@ -1419,7 +1973,7 @@ mod tests {
         );
         let button = harness.get_by_label("Converting…");
         assert!(button.accesskit_node().is_disabled());
-        harness.get_by_label("D&D 5e · converting 1 book into /vault");
+        harness.get_by_label("D&D 5e · converting 1 book");
         assert_eq!(
             harness
                 .get_all_by_label("Writing compendium/spells")
@@ -1451,7 +2005,7 @@ mod tests {
         assert!(!convert_disabled(&harness));
         // The tab stays on Last run, which shows the earlier run, here none.
         harness
-            .get_by_label("Not converted yet. Choose your books under Setup, then press Convert.");
+            .get_by_label("Not converted yet. Finish the steps on Overview, then press Convert.");
     }
 
     #[test]
@@ -1630,7 +2184,7 @@ mod tests {
         harness.get_by_label("None");
         open_last_run(&mut harness);
         harness
-            .get_by_label("Not converted yet. Choose your books under Setup, then press Convert.");
+            .get_by_label("Not converted yet. Finish the steps on Overview, then press Convert.");
         assert!(harness.query_by_label("Game rules").is_none());
     }
 
@@ -1639,7 +2193,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (mut harness, _events, _) = harness_after_run(dir.path(), 1280.0, &converted_books());
         harness.get_by_label_contains("D&D 5e · 1009 books · last converted ");
-        harness.get_by_label("Converted");
+        // On the Overview's last run line and on its tab.
+        assert_eq!(harness.get_all_by_label("Converted").count(), 2);
+        harness.get_by_label("1,010 notes written, 2 warnings");
         open_last_run(&mut harness);
 
         // The strip: 1,010 notes in all, 1009 books + 1 homebrew, and the run's own time.
@@ -1736,7 +2292,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (mut harness, _events, _) = harness_after_run(dir.path(), 1280.0, &failing());
         harness.get_by_label_contains("D&D 5e · 1 book · last attempt failed ");
-        harness.get_by_label("Failed");
+        // On the Overview's last run line and on its tab.
+        assert_eq!(harness.get_all_by_label("Failed").count(), 2);
+        harness.get_by_label("See what happened");
         open_last_run(&mut harness);
 
         harness.get_by_label("The converter stopped before writing anything");
@@ -1779,7 +2337,7 @@ mod tests {
     fn a_profile_made_again_after_a_delete_has_no_last_run() {
         let dir = tempfile::tempdir().unwrap();
         let (mut harness, events, heard) = harness_after_run(dir.path(), 1280.0, &["XPHB".into()]);
-        harness.get_by_label("Converted");
+        harness.get_by_label("See details");
 
         let id = harness.state().engine.profiles()[0].id.clone();
         harness.state().engine.send(Command::DeleteProfile(id));
@@ -1792,7 +2350,7 @@ mod tests {
                 name: "Thursday".into(),
                 rules: Rules::Dnd5e,
                 address: "http://127.0.0.1:1/data.zip".into(),
-                vault: "/vault".into(),
+                vault: dir.path().join("vault").display().to_string(),
             }));
         forward(&heard, &events, |e| matches!(e, Event::ProfileCreated(_)));
         harness.run();
@@ -1831,7 +2389,7 @@ mod tests {
                 name: "Thursday".into(),
                 rules: Rules::Dnd5e,
                 address: "http://127.0.0.1:1/other.zip".into(),
-                vault: "/other".into(),
+                vault: dir.path().join("other").display().to_string(),
             }));
         forward(&heard, &events, |e| matches!(e, Event::ProfileCreated(_)));
         harness.run();
@@ -1848,7 +2406,10 @@ mod tests {
         let app = harness.state();
         let game_data = app.game_data.as_ref().unwrap();
         assert_eq!(game_data.address, "http://127.0.0.1:1/other.zip");
-        assert_eq!(app.setup.as_ref().unwrap().vault, "/other");
+        assert_eq!(
+            app.setup.as_ref().unwrap().vault,
+            dir.path().join("other").display().to_string()
+        );
         assert_eq!(app.books.as_ref().unwrap().search, "");
     }
 
@@ -1981,6 +2542,7 @@ mod tests {
         }));
         // Reopened, so the screen's address field starts with the saved address.
         harness.state_mut().game_data = None;
+        on_settings(&mut harness);
         let ready = |newer| DataState::Ready {
             books: five_books(),
             bytes: 412_000_000,
@@ -2067,6 +2629,7 @@ mod tests {
         }));
         // Reopened, so the screen's address field starts with the saved address.
         harness.state_mut().game_data = None;
+        on_settings(&mut harness);
         game_data(&events, ready());
         events
             .send(Event::GameData {
@@ -3005,11 +3568,12 @@ mod tests {
             name: "Thursday".into(),
             rules: Rules::Dnd5e,
             address: "http://127.0.0.1:1/data.zip".into(),
-            vault: "/vault".into(),
+            vault: dir.join("vault").display().to_string(),
         };
         harness.run();
         harness.get_by_label("Create profile").click();
         harness.run();
+        on_settings(&mut harness);
         harness
     }
 
@@ -3254,7 +3818,7 @@ mod tests {
                 name: "Wednesday".into(),
                 rules: Rules::Dnd5e,
                 address: "http://127.0.0.1:1/data.zip".into(),
-                vault: "/vault".into(),
+                vault: dir.path().join("vault").display().to_string(),
             }));
         let mut second = harness.state().engine.profiles()[1].clone();
         assert_eq!(second.name, "Wednesday", "Thursday is the first profile");
