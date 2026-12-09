@@ -63,6 +63,15 @@ pub struct Profile {
     /// The user's own template folder; none means the converter's built-in templates.
     #[serde(default)]
     pub templates: Option<PathBuf>,
+    /// The codes of the ticked homebrew books and adventures. Kept here, not in the converter
+    /// config's `book` or `adventure`: the pinned converter (3.3.7) reads every code there as a
+    /// game data file, `book/book-<code>.json`, and stops with exit code 2 when it is missing. It
+    /// writes a homebrew book's notes from its file alone, since the file includes its sources.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub homebrew_chosen: Vec<String>,
+    /// The books and adventures in the profile's homebrew files, read when it loads and saves.
+    #[serde(skip)]
+    pub homebrew_books: Vec<Book>,
 }
 
 /// A profile's converter config, with ttrpg-convert-cli's own key names.
@@ -161,6 +170,8 @@ pub struct Book {
     /// The year it was published; empty when the list does not say.
     pub year: String,
     pub group: Group,
+    /// The profile's homebrew file it is in; `None` for the game data's own books.
+    pub homebrew: Option<PathBuf>,
 }
 
 impl Profile {
@@ -173,9 +184,49 @@ impl Profile {
         downloads
     }
 
-    /// How many books are chosen, adventures included.
+    /// How many books are chosen, adventures and homebrew titles included.
     pub fn book_count(&self) -> usize {
-        self.config.sources.book.len() + self.config.sources.adventure.len()
+        self.chosen().count()
+    }
+
+    /// The chosen books' codes: books, then adventures, then homebrew titles. A homebrew tick
+    /// counts only while a listed file holds its title, so a file that went or changed leaves
+    /// no book chosen.
+    pub fn chosen(&self) -> impl Iterator<Item = &String> {
+        let sources = &self.config.sources;
+        let homebrew = self.homebrew_chosen.iter();
+        let listed = move |code: &&String| self.homebrew_books.iter().any(|b| b.code == **code);
+        sources
+            .book
+            .iter()
+            .chain(&sources.adventure)
+            .chain(homebrew.filter(listed))
+    }
+
+    /// The Books checklist: the game data's books, then the homebrew files' own, by group.
+    pub fn books(&self, game_data: &[Book]) -> Vec<Book> {
+        let mut books: Vec<Book> = game_data
+            .iter()
+            .chain(&self.homebrew_books)
+            .cloned()
+            .collect();
+        books.sort_by_key(|b| b.group);
+        books
+    }
+
+    /// The homebrew files a conversion reads: each with a ticked title, and each with no book or
+    /// adventure to tick (or that cannot be read, so the converter reports it). Read afresh, as
+    /// the files may have changed since the profile was saved.
+    pub(crate) fn homebrew_to_convert(&self) -> Vec<PathBuf> {
+        let files = self.config.sources.homebrew.iter();
+        let wanted = |file: &&PathBuf| {
+            let titles = game_data::homebrew_books(file);
+            titles.is_empty()
+                || titles
+                    .iter()
+                    .any(|b| self.homebrew_chosen.contains(&b.code))
+        };
+        files.filter(wanted).cloned().collect()
     }
 
     /// Why Convert is off for the profile, or `None` when it can convert. `vault_found` is the
@@ -229,12 +280,18 @@ impl Profile {
 
     /// Whether the book is chosen.
     pub fn has(&self, book: &Book) -> bool {
-        self.codes(book.group).contains(&book.code)
+        match book.homebrew {
+            Some(_) => self.homebrew_chosen.contains(&book.code),
+            None => self.codes(book.group).contains(&book.code),
+        }
     }
 
     /// Ticks or unticks a book.
     pub fn choose(&mut self, book: &Book, on: bool) {
-        let codes = self.codes_mut(book.group);
+        let codes = match book.homebrew {
+            Some(_) => &mut self.homebrew_chosen,
+            None => self.codes_mut(book.group),
+        };
         codes.retain(|code| *code != book.code);
         if on {
             codes.push(book.code.clone());

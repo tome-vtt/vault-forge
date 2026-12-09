@@ -3,8 +3,9 @@ use std::collections::{BTreeMap, HashSet};
 use std::io;
 use std::path::{Component, Path, PathBuf};
 
+use crate::game_data;
 use crate::profile_files::{ProfileFiles, files_in};
-use crate::{Profile, Rules};
+use crate::{Book, Profile, Rules};
 
 /// ttrpg-convert-cli's YAML statblock monster template (Apache-2.0, from its
 /// `examples/templates/tools5e`). The converter's release has no copy of it, so the app ships one.
@@ -96,7 +97,10 @@ impl Profiles {
     /// Also returns a warning for the user naming each profile file that could not be read.
     pub(crate) fn open(app_data: &Path) -> io::Result<(Self, Option<String>)> {
         let files = ProfileFiles::open(app_data)?;
-        let (list, unreadable) = files.load_all()?;
+        let (mut list, unreadable) = files.load_all()?;
+        for profile in &mut list {
+            profile.homebrew_books = homebrew_books(&profile.config.sources.homebrew);
+        }
         // Written on every start, so an app update brings its newer copy.
         let statblock_template =
             files.write_template("monster2md-yamlStatblock-body.txt", STATBLOCK_TEMPLATE)?;
@@ -144,6 +148,8 @@ impl Profiles {
             images_address: String::new(),
             config: Default::default(),
             templates: None,
+            homebrew_chosen: Vec::new(),
+            homebrew_books: Vec::new(),
         };
         let id = profile.id.clone();
         // A new profile has no template folder, so its save never warns.
@@ -188,6 +194,7 @@ impl Profiles {
         if old.is_some_and(|old| old.rules != profile.rules) {
             profile.config.sources.book.clear();
             profile.config.sources.adventure.clear();
+            profile.homebrew_chosen.clear();
         }
         if profile.address.is_empty() {
             return Err("A profile needs a game data address.".into());
@@ -216,6 +223,21 @@ impl Profiles {
         let homebrew = &mut profile.config.sources.homebrew;
         *homebrew = homebrew.iter().map(|f| converter_path(f)).collect();
         homebrew.retain(|f| listed.insert(f.clone()));
+        // ponytail: every save reads each homebrew file again, a tick included; keep the titles
+        // by file and modified time if large homebrew files make ticking slow.
+        profile.homebrew_books = homebrew_books(homebrew);
+        // A removed file's ticks go with it. A file still listed keeps its ticks while it cannot
+        // be read, as on an unplugged drive.
+        let removed: Vec<&String> = old
+            .into_iter()
+            .flat_map(|old| &old.homebrew_books)
+            .filter(|b| b.homebrew.as_ref().is_some_and(|f| !listed.contains(f)))
+            .map(|b| &b.code)
+            .collect();
+        let titles = &profile.homebrew_books;
+        profile
+            .homebrew_chosen
+            .retain(|code| !removed.contains(&code) || titles.iter().any(|b| b.code == *code));
         let (template, unread) = self.templates(&profile);
         profile.config.template = template;
         // Only a vault this save sets is made, so a profile on an unplugged drive still saves.
@@ -262,6 +284,18 @@ impl Profiles {
             .map_err(|e| format!("Could not update the profile file's templates: {e}"))?;
         self.list[i].config = config;
         Ok(())
+    }
+
+    /// Writes what a conversion hands the converter to `to`: the profile's file as it is on disk,
+    /// with only the homebrew files the conversion reads (see [`Profile::homebrew_to_convert`]).
+    /// Returns how many those are.
+    pub(crate) fn write_conversion_config(&self, id: &str, to: &Path) -> Result<usize, String> {
+        let profile = self.get(id)?;
+        let homebrew = profile.homebrew_to_convert();
+        self.files
+            .write_with_homebrew(id, &profile.config, &homebrew, to)
+            .map_err(|e| format!("Could not write the converter's settings: {e}"))?;
+        Ok(homebrew.len())
     }
 
     pub(crate) fn delete(&mut self, id: &str) -> Result<(), String> {
@@ -341,6 +375,14 @@ impl Profiles {
         }
         id
     }
+}
+
+/// The books and adventures in each homebrew file, file by file.
+fn homebrew_books(files: &[PathBuf]) -> Vec<Book> {
+    files
+        .iter()
+        .flat_map(|f| game_data::homebrew_books(f))
+        .collect()
 }
 
 /// The profile's book images address, if it has one. Switched off, it still counts: switching

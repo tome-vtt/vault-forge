@@ -2,7 +2,7 @@
 use std::path::Path;
 use std::sync::mpsc::Receiver;
 
-use vault_forge_engine::{Command, Engine, Event, Group, Profile, ProfileDraft, Rules};
+use vault_forge_engine::{Book, Command, Engine, Event, Group, Profile, ProfileDraft, Rules};
 
 fn draft(name: &str) -> ProfileDraft {
     ProfileDraft {
@@ -702,4 +702,182 @@ fn a_profile_whose_converter_file_is_not_text_is_reported_and_left_as_it_is() {
     let names: Vec<_> = engine.profiles().into_iter().map(|p| p.name).collect();
     assert_eq!(names, ["Other"]);
     assert_eq!(std::fs::read(&path).unwrap(), not_text);
+}
+
+/// A homebrew file holding a core book, a supplement and an adventure, in 5eTools homebrew format.
+fn brew_file(dir: &Path) -> std::path::PathBuf {
+    let file = dir.join("brew.json");
+    let json = r#"{
+        "_meta": {"sources": [{"json": "MyBrew", "full": "My Brew"}]},
+        "book": [
+            {"id": "MYCORE", "name": "My Core Rules", "group": "core", "published": "2025-03-01"},
+            {"id": "MYSUP", "name": "My Supplement", "published": "2024-01-01"}
+        ],
+        "adventure": [{"id": "MYADV", "name": "My Adventure", "published": "2023-05-05"}],
+        "monster": [{"name": "Goblin King", "source": "MyBrew"}]
+    }"#;
+    std::fs::write(&file, json).unwrap();
+    file
+}
+
+/// Saves the profile, failing on any warning, and returns it as the Engine now has it.
+fn save(engine: &Engine, events: &Receiver<Event>, profile: Profile) -> Profile {
+    let id = profile.id.clone();
+    engine.send(Command::SaveProfile(profile));
+    let sent: Vec<Event> = events.try_iter().collect();
+    assert!(
+        sent.iter()
+            .any(|e| matches!(e, Event::ProfileSaved(saved) if *saved == id)),
+        "{sent:?}"
+    );
+    assert!(
+        !sent.iter().any(|e| matches!(e, Event::Failed(_))),
+        "{sent:?}"
+    );
+    engine.profiles().into_iter().find(|p| p.id == id).unwrap()
+}
+
+fn game_book() -> Book {
+    Book {
+        code: "XPHB".into(),
+        name: "Player's Handbook".into(),
+        year: "2024".into(),
+        group: Group::CoreRules,
+        homebrew: None,
+    }
+}
+
+#[test]
+fn a_homebrew_files_books_and_adventures_are_listed_in_their_groups_tagged_homebrew() {
+    let dir = tempfile::tempdir().unwrap();
+    let (engine, events) = start(dir.path());
+    let mut profile = create(&engine, &events, "Thursday");
+    profile.config.sources.homebrew = vec![brew_file(dir.path())];
+
+    let profile = save(&engine, &events, profile);
+
+    let listed: Vec<(String, Group, String, bool)> = profile
+        .books(&[game_book()])
+        .into_iter()
+        .map(|b| (b.code, b.group, b.year, b.homebrew.is_some()))
+        .collect();
+    let row = |code: &str, group, year: &str, homebrew| (code.into(), group, year.into(), homebrew);
+    assert_eq!(
+        listed,
+        [
+            row("XPHB", Group::CoreRules, "2024", false),
+            row("MYCORE", Group::CoreRules, "2025", true),
+            row("MYSUP", Group::Supplements, "2024", true),
+            row("MYADV", Group::Adventures, "2023", true),
+        ]
+    );
+}
+
+#[test]
+fn a_ticked_homebrew_title_is_kept_beside_the_profile_not_in_the_converters_book_list() {
+    let dir = tempfile::tempdir().unwrap();
+    let (engine, events) = start(dir.path());
+    let mut profile = create(&engine, &events, "Thursday");
+    profile.config.sources.homebrew = vec![brew_file(dir.path())];
+    let mut profile = save(&engine, &events, profile);
+    let books = profile.books(&[]);
+    let supplement = books.iter().find(|b| b.code == "MYSUP").unwrap();
+
+    profile.choose(supplement, true);
+    save(&engine, &events, profile);
+
+    drop(engine);
+    let (engine, _events) = start(dir.path());
+    let profile = engine.profiles().remove(0);
+    let books = profile.books(&[]);
+    let ticked: Vec<&str> = books
+        .iter()
+        .filter(|b| profile.has(b))
+        .map(|b| b.code.as_str())
+        .collect();
+    assert_eq!(ticked, ["MYSUP"]);
+    assert_eq!(profile.book_count(), 1);
+    // The pinned converter reads a code under `book` as a 5eTools book file, and stops without one.
+    assert!(profile.config.sources.book.is_empty());
+}
+
+#[test]
+fn removing_a_homebrew_file_removes_its_titles_and_their_ticks() {
+    let dir = tempfile::tempdir().unwrap();
+    let (engine, events) = start(dir.path());
+    let mut profile = create(&engine, &events, "Thursday");
+    profile.config.sources.homebrew = vec![brew_file(dir.path())];
+    let mut profile = save(&engine, &events, profile);
+    for book in profile.books(&[game_book()]) {
+        profile.choose(&book, true);
+    }
+    let mut profile = save(&engine, &events, profile);
+    assert_eq!(profile.book_count(), 4);
+
+    profile.config.sources.homebrew.clear();
+    let profile = save(&engine, &events, profile);
+
+    assert_eq!(profile.books(&[game_book()]), [game_book()]);
+    assert_eq!(
+        profile.book_count(),
+        1,
+        "only the game data's book stays ticked"
+    );
+}
+
+#[test]
+fn a_listed_homebrew_file_that_cannot_be_read_keeps_its_ticks_until_it_is_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let (engine, events) = start(dir.path());
+    let brew = brew_file(dir.path());
+    let mut profile = create(&engine, &events, "Thursday");
+    profile.config.sources.homebrew = vec![brew.clone()];
+    let mut profile = save(&engine, &events, profile);
+    let supplement = profile.books(&[]).into_iter().find(|b| b.code == "MYSUP");
+    profile.choose(&supplement.unwrap(), true);
+    save(&engine, &events, profile);
+
+    // On an unplugged drive: its titles go, and with them the chosen book, as with any save.
+    let away = dir.path().join("away.json");
+    std::fs::rename(&brew, &away).unwrap();
+    let profile = save(&engine, &events, engine.profiles().remove(0));
+    assert!(profile.books(&[]).is_empty());
+    assert_eq!(profile.book_count(), 0);
+
+    std::fs::rename(&away, &brew).unwrap();
+    let profile = save(&engine, &events, profile);
+    assert_eq!(profile.chosen().collect::<Vec<_>>(), ["MYSUP"]);
+}
+
+#[test]
+fn switching_game_rules_clears_the_ticked_homebrew_titles_too() {
+    let dir = tempfile::tempdir().unwrap();
+    let (engine, events) = start(dir.path());
+    let mut profile = create(&engine, &events, "Thursday");
+    profile.config.sources.homebrew = vec![brew_file(dir.path())];
+    let mut profile = save(&engine, &events, profile);
+    for book in profile.books(&[]) {
+        profile.choose(&book, true);
+    }
+    let mut profile = save(&engine, &events, profile);
+
+    profile.rules = Rules::Pf2e;
+    let profile = save(&engine, &events, profile);
+
+    assert_eq!(profile.book_count(), 0);
+}
+
+#[test]
+fn a_missing_or_broken_homebrew_file_adds_no_titles_and_the_profile_still_saves() {
+    let dir = tempfile::tempdir().unwrap();
+    let (engine, events) = start(dir.path());
+    let broken = dir.path().join("broken.json");
+    std::fs::write(&broken, "{ not json").unwrap();
+    let mut profile = create(&engine, &events, "Thursday");
+    profile.config.sources.homebrew = vec![dir.path().join("missing.json"), broken];
+
+    let profile = save(&engine, &events, profile);
+
+    assert_eq!(profile.books(&[game_book()]), [game_book()]);
+    assert_eq!(profile.config.sources.homebrew.len(), 2);
 }
