@@ -339,11 +339,9 @@ fn books_line(status: &Status) -> Line {
         Some(DataState::Ready { books, .. }) => books.as_slice(),
         _ => &[],
     };
-    let sources = &profile.config.sources;
-    let names: Vec<String> = sources
-        .book
-        .iter()
-        .chain(&sources.adventure)
+    let list = profile.books(list);
+    let names: Vec<String> = profile
+        .chosen()
         .take(3)
         .map(|code| match list.iter().find(|b| b.code == *code) {
             Some(b) if b.year.is_empty() => b.name.clone(),

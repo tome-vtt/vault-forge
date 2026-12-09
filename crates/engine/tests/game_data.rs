@@ -231,6 +231,7 @@ fn book(code: &str, name: &str, year: &str, group: Group) -> Book {
         name: name.into(),
         year: year.into(),
         group,
+        homebrew: None,
     }
 }
 

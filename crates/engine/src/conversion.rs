@@ -48,7 +48,8 @@ impl Conversion {
         self.running.lock().unwrap().as_ref().map(|r| r.id.clone())
     }
 
-    /// Starts converting the profile from its config file and its game data's `data` folder,
+    /// Starts converting the profile from its config file, less any homebrew file with every
+    /// title unticked, and its game data's `data` folder,
     /// unless [`Profile::blocker`] refuses it: one conversion at a time across the app, no
     /// download running, the vault folder there, game data downloaded and a book chosen.
     pub(crate) fn start(
@@ -77,7 +78,7 @@ impl Conversion {
             .find(|(_, kind)| *kind == Kind::Images)
             .and_then(|(address, _)| game_data.images_folder(address));
         profiles.refresh_config(id, images.as_deref())?;
-        let (profile, config) = (profiles.get(id)?, profiles.file(id));
+        let profile = profiles.get(id)?;
         let checked = checked_folders(profile)?;
         if holding_folder::holds_old_folders(&profile.vault) {
             return Err(format!(
@@ -90,6 +91,14 @@ impl Conversion {
             .map_err(|e| format!("Could not make the holding folder in the vault: {e}"))?;
         // Probed only now: the holding folder is the one entry sure to be on the vault's own disk.
         let folders = replaced(checked, case_blind([holding.clone()]));
+        // Beside the notes, so it goes with the holding folder; the converter reads a relative
+        // homebrew path from its working folder, not the config's.
+        let config = holding.join(CONVERSION_CONFIG);
+        let homebrew = profiles
+            .write_conversion_config(id, &config)
+            .inspect_err(|_| {
+                let _ = holding_folder::discard(&holding);
+            })?;
         let started = converter::start(&self.converter, &config, profile.rules, &data, &holding);
         let (child, lines) = started.map_err(|e| {
             let _ = holding_folder::discard(&holding);
@@ -97,7 +106,7 @@ impl Conversion {
         })?;
         let id = profile.id.clone();
         let (started, clock) = (SystemTime::now(), Instant::now());
-        let (books, homebrew) = (profile.book_count(), profile.config.sources.homebrew.len());
+        let books = profile.book_count();
         *running = Some(Running {
             id: id.clone(),
             cancelled: false,
@@ -203,6 +212,9 @@ impl Drop for Conversion {
         }
     }
 }
+
+/// The converter config a conversion runs from, in the holding folder.
+const CONVERSION_CONFIG: &str = "converter-config.yaml";
 
 const CANCELLED: &str = "Conversion cancelled, so your vault was not changed.";
 
