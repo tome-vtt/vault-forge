@@ -10,7 +10,7 @@ use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
-use crate::game_data::GameData;
+use crate::game_data::{GameData, Kind};
 use crate::last_run::{self, LastRuns};
 use crate::profiles::{Profiles, vault_folder};
 use crate::{ConvertedNotes, Event, Fix, LastRun, Profile, converter, holding_folder};
@@ -71,7 +71,12 @@ impl Conversion {
             return Err(reason.into());
         }
         let data = data.unwrap_or_default();
-        profiles.refresh_templates(id)?;
+        let images = p
+            .downloads()
+            .iter()
+            .find(|(_, kind)| *kind == Kind::Images)
+            .and_then(|(address, _)| game_data.images_folder(address));
+        profiles.refresh_config(id, images.as_deref())?;
         let (profile, config) = (profiles.get(id)?, profiles.file(id));
         let checked = checked_folders(profile)?;
         if holding_folder::holds_old_folders(&profile.vault) {
