@@ -184,6 +184,23 @@ impl GameData {
         find_data(&self.cache.folder(address), 2)
     }
 
+    /// The top of the address's book images copy, the folder the converter copies pictures from:
+    /// inside the archive's one top folder, when it has one as a repository's archive does. `None`
+    /// until one is downloaded.
+    pub(crate) fn images_folder(&self, address: &str) -> Option<PathBuf> {
+        self.cache.read(address)?;
+        let folder = self.cache.folder(address);
+        // Files are left out: the cache keeps its own record of the download beside the entries.
+        // ponytail: an archive whose only entry is one picture folder, with no top folder, is read
+        // as having a top folder; look for the pictures' own folders if such archives turn up.
+        let entries = fs::read_dir(&folder).ok()?.flatten().map(|e| e.path());
+        let mut folders = entries.filter(|p| p.is_dir());
+        match (folders.next(), folders.next()) {
+            (Some(top), None) => Some(top),
+            _ => Some(folder),
+        }
+    }
+
     /// Removes the address's copy, once no profile uses the address any more.
     pub(crate) fn release(&self, address: &str) -> Result<(), String> {
         // Held while removing, so a running download cannot put its copy back afterwards.
