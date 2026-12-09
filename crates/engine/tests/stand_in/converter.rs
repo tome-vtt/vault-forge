@@ -4,7 +4,8 @@
 //! one into its rules folder; a book named with a slash (`bestiary/MM`) goes into a folder of the
 //! compendium. Each book note carries a tag behind the config's `tagPrefix` and a slash, when it
 //! has one, as the converter writes them. It prints `Template <type>: <path>` for each template
-//! the config names. A chosen book named EXIT1 or EXIT2 makes it end with that exit code once its
+//! the config names, and `Images <internalRoot> copyInternal <true|false>` when the config names a
+//! picture folder. A chosen book named EXIT1 or EXIT2 makes it end with that exit code once its
 //! notes are written; EARLY2 makes it end with exit code 2 before writing any; HANG makes it wait
 //! until it is killed.
 use std::io::Write;
@@ -46,6 +47,10 @@ fn main() {
             let (key, path) = (key.as_str().unwrap(), path.as_str().unwrap());
             println!("Template {key}: {path}");
         }
+    }
+    if let Some(root) = config["images"]["internalRoot"].as_str() {
+        let copy = config["images"]["copyInternal"].as_bool().unwrap_or(false);
+        println!("Images {root} copyInternal {copy}");
     }
     println!("Reading {data}");
     if !Path::new(&data).join("books.json").is_file() {
