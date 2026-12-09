@@ -34,7 +34,7 @@ pub enum Action {
 pub struct Status<'a> {
     pub profile: &'a Profile,
     pub data: Option<&'a DataState>,
-    /// The last update check could not reach the server.
+    /// The last game data check could not reach the server.
     pub check_failed: bool,
     pub vault_missing: bool,
     pub run: Option<&'a LastRun>,

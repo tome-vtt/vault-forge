@@ -90,7 +90,7 @@ pub struct App {
     more_settings: bool,
     /// The Settings section to bring into view on the next frame.
     goto: Option<Section>,
-    /// The addresses whose last update check could not reach the server.
+    /// The addresses whose last game data check could not reach the server.
     check_failed: HashSet<String>,
     /// The profiles whose vault folder the Engine last found missing.
     vault_missing: HashSet<String>,
@@ -211,7 +211,7 @@ impl App {
                     self.check_failed.remove(&address);
                     self.data.insert(address, state);
                 }
-                Event::UpdateCheckFailed { address } => {
+                Event::GameDataCheckFailed { address } => {
                     self.check_failed.insert(address);
                 }
                 Event::VaultChecked { id, found } => {
@@ -1687,13 +1687,13 @@ mod tests {
     }
 
     #[test]
-    fn an_update_check_that_failed_says_the_data_still_works_and_convert_stays_usable() {
+    fn a_game_data_check_that_failed_says_the_data_still_works_and_convert_stays_usable() {
         let dir = tempfile::tempdir().unwrap();
         let (mut harness, events) = harness_on_overview(dir.path(), 1280.0);
         game_data(&events, ready());
         choose_a_book(&harness);
         let address = "http://127.0.0.1:1/data.zip".into();
-        events.send(Event::UpdateCheckFailed { address }).unwrap();
+        events.send(Event::GameDataCheckFailed { address }).unwrap();
         harness.run();
 
         harness.get_by_label("Couldn't check");

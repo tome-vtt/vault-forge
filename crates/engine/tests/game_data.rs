@@ -679,7 +679,7 @@ fn a_changed_archive_is_reported_as_newer_but_downloaded_only_on_update() {
 }
 
 #[test]
-fn an_update_check_that_cannot_reach_the_server_says_so_and_the_copy_still_converts() {
+fn a_game_data_check_that_cannot_reach_the_server_says_so_and_the_copy_still_converts() {
     let server = Server::start();
     let address = server.put("/data.zip", game_data(3, 2));
     let dir = tempfile::tempdir().unwrap();
@@ -696,7 +696,7 @@ fn an_update_check_that_cannot_reach_the_server_says_so_and_the_copy_still_conve
     loop {
         match events.recv_timeout(Duration::from_secs(30)).unwrap() {
             Event::GameData { address: a, state } if a == address => copy = Some(state),
-            Event::UpdateCheckFailed { address: a } if a == address => break,
+            Event::GameDataCheckFailed { address: a } if a == address => break,
             Event::Failed(message) => panic!("{message}"),
             _ => {}
         }
@@ -707,7 +707,7 @@ fn an_update_check_that_cannot_reach_the_server_says_so_and_the_copy_still_conve
 }
 
 #[test]
-fn a_successful_update_check_reports_no_failure() {
+fn a_game_data_check_the_server_answers_reports_no_failure() {
     let server = Server::start();
     let address = server.put("/data.zip", game_data(1, 0));
     let dir = tempfile::tempdir().unwrap();
@@ -727,7 +727,7 @@ fn a_successful_update_check_reports_no_failure() {
     assert!(
         !events
             .try_iter()
-            .any(|e| matches!(e, Event::UpdateCheckFailed { .. }))
+            .any(|e| matches!(e, Event::GameDataCheckFailed { .. }))
     );
 }
 

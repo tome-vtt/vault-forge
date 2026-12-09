@@ -96,7 +96,7 @@ impl GameData {
                 if !running.cancels.contains_key(&address)
                     && running.ended.get(&address) == ended.as_ref()
                 {
-                    let _ = events.send(Event::UpdateCheckFailed { address });
+                    let _ = events.send(Event::GameDataCheckFailed { address });
                 }
                 return;
             };

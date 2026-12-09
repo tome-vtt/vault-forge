@@ -333,7 +333,7 @@ pub enum Command {
     /// chosen books. Changing the rules clears the chosen books.
     SaveProfile(Profile),
     /// Reports the profile's game data and asks the server whether it has newer data; when the
-    /// server cannot be reached, an [`Event::UpdateCheckFailed`] follows the copy's state.
+    /// server cannot be reached, an [`Event::GameDataCheckFailed`] follows the copy's state.
     CheckGameData(String),
     /// Looks whether the profile's vault folder is there, answering with
     /// [`Event::VaultChecked`]. Saving a profile with another vault folder looks too.
@@ -373,9 +373,9 @@ pub enum Event {
         address: String,
         state: DataState,
     },
-    /// An update check could not reach the server at the address, as with no internet
-    /// connection; the copy already reported stands and still converts.
-    UpdateCheckFailed {
+    /// A [`Command::CheckGameData`] could not reach the server at the address, as with no
+    /// internet connection; the copy already reported stands and still converts.
+    GameDataCheckFailed {
         address: String,
     },
     /// Whether the profile's vault folder is there; a missing one holds Convert, as on an
