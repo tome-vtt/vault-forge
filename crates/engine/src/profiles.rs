@@ -248,7 +248,7 @@ impl Profiles {
         let config = self
             .files
             .config(id, &self.list[i].config)
-            .map_err(|e| format!("Could not update the profile file's templates: {e}"))?;
+            .map_err(|e| format!("Could not update the profile file before converting: {e}"))?;
         let on_disk = Profile {
             config,
             ..self.list[i].clone()

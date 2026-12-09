@@ -142,9 +142,9 @@ pub struct Images {
     pub copy_internal: bool,
     /// Also download images the data only links to on the web.
     pub copy_external: bool,
-    /// The downloaded book images, which the converter copies pictures from. The Engine sets it,
-    /// with `copy_internal`, before each conversion while book images are on and downloaded,
-    /// and removes it otherwise.
+    /// The downloaded book images, which the converter copies pictures from. The Engine sets it
+    /// before each conversion while book images are on and downloaded, turning `copy_internal` on
+    /// (it stays on afterwards, as the user's own switch), and removes it otherwise.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub internal_root: Option<PathBuf>,
 }
