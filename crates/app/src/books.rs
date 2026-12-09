@@ -43,19 +43,21 @@ impl BooksSection {
         profile: &Profile,
         data: &HashMap<String, DataState>,
     ) {
-        let books = match data.get(&profile.address) {
+        let game_books = match data.get(&profile.address) {
             Some(DataState::Ready { books, .. }) => books.as_slice(),
             _ => &[],
         };
+        let books = profile.books(game_books);
         theme::section_with(
             ui,
-            |ui| describe(ui, profile, books),
+            |ui| describe(ui, profile, &books),
             |ui| {
-                if books.is_empty() {
+                // Without the game data's own list, its codes are typed; homebrew titles then wait.
+                if game_books.is_empty() {
                     let ready = matches!(data.get(&profile.address), Some(DataState::Ready { .. }));
                     self.typed(ui, engine, profile, ready);
                 } else {
-                    self.checklist(ui, engine, profile, books);
+                    self.checklist(ui, engine, profile, &books);
                 }
             },
         );
@@ -237,7 +239,12 @@ fn describe(ui: &mut egui::Ui, profile: &Profile, books: &[Book]) {
     ui.label(theme::medium("Books").size(16.0));
     ui.weak("Tick the books and adventures you own. Each one becomes notes in the vault.");
     let sources = &profile.config.sources;
-    let chosen: Vec<&String> = sources.book.iter().chain(&sources.adventure).collect();
+    let chosen: Vec<&String> = sources
+        .book
+        .iter()
+        .chain(&sources.adventure)
+        .chain(&profile.homebrew_chosen)
+        .collect();
     if !chosen.is_empty() {
         ui.add_space(16.0);
         ui.horizontal_wrapped(|ui| {
@@ -328,7 +335,8 @@ fn row_height(phone: bool) -> f32 {
     if phone { 44.0 } else { 40.0 }
 }
 
-/// One book: its box and name, its code in Plex Mono and its year (not on a phone). The whole
+/// One book: its box and name, a Homebrew tag for a homebrew title, its code in Plex Mono and its
+/// year (not on a phone). The whole
 /// row ticks the box. Returns the profile with the book ticked or unticked when it changes.
 fn row(ui: &mut egui::Ui, profile: &Profile, book: &Book, phone: bool) -> Option<Profile> {
     let p = theme::palette(ui);
@@ -374,7 +382,13 @@ fn row(ui: &mut egui::Ui, profile: &Profile, book: &Book, phone: bool) -> Option
                     .selectable(false),
             );
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                ui.checkbox(&mut on, &book.name)
+                let ticked = ui.checkbox(&mut on, &book.name);
+                if book.homebrew.is_some() {
+                    // Not selectable, as the code and year: a click on it ticks the row.
+                    ui.style_mut().interaction.selectable_labels = false;
+                    theme::pill(ui, theme::Pill::Neutral, "Homebrew");
+                }
+                ticked
             })
             .inner
         })

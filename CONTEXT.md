@@ -34,7 +34,7 @@ One source in the game data (a rulebook, supplement or adventure), named by its 
 _Avoid_: source, module
 
 **Homebrew**:
-Extra game data files the user picks for a profile, converted alongside its books.
+Extra game data files the user picks for a profile, converted alongside its books. A file's own books and adventures are listed among the profile's Books, tagged Homebrew; a file is converted when one of its titles is ticked, or when it has none to tick.
 _Avoid_: custom content, extras
 
 **Template**:
