@@ -193,12 +193,11 @@ impl ProfileFiles {
         to: &Path,
     ) -> io::Result<()> {
         let (mut file, _) = self.read_config(id, fallback)?;
-        let mut sources = serde_yaml_ng::Mapping::new();
-        let homebrew = serde_yaml_ng::to_value(homebrew).map_err(io::Error::other)?;
-        sources.insert("homebrew".into(), homebrew);
-        let mut config = serde_yaml_ng::Mapping::new();
-        config.insert("sources".into(), sources.into());
-        merge(&mut file, config.into());
+        let sources = BTreeMap::from([("sources", BTreeMap::from([("homebrew", homebrew)]))]);
+        merge(
+            &mut file,
+            serde_yaml_ng::to_value(sources).map_err(io::Error::other)?,
+        );
         let text = serde_yaml_ng::to_string(&file).map_err(io::Error::other)?;
         std::fs::write(to, text)
     }

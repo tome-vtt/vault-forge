@@ -88,10 +88,12 @@ impl Conversion {
         let folders = replaced(checked, case_blind([holding.clone()]));
         // Beside the notes, so it goes with the holding folder; the converter reads a relative
         // homebrew path from its working folder, not the config's.
-        let config = holding.join(RUN_CONFIG);
-        let homebrew = profiles.write_run_config(id, &config).inspect_err(|_| {
-            let _ = holding_folder::discard(&holding);
-        })?;
+        let config = holding.join(CONVERSION_CONFIG);
+        let homebrew = profiles
+            .write_conversion_config(id, &config)
+            .inspect_err(|_| {
+                let _ = holding_folder::discard(&holding);
+            })?;
         let started = converter::start(&self.converter, &config, profile.rules, &data, &holding);
         let (child, lines) = started.map_err(|e| {
             let _ = holding_folder::discard(&holding);
@@ -207,7 +209,7 @@ impl Drop for Conversion {
 }
 
 /// The converter config a conversion runs from, in the holding folder.
-const RUN_CONFIG: &str = "converter-config.yaml";
+const CONVERSION_CONFIG: &str = "converter-config.yaml";
 
 const CANCELLED: &str = "Conversion cancelled, so your vault was not changed.";
 

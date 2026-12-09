@@ -186,8 +186,21 @@ impl Profile {
 
     /// How many books are chosen, adventures and homebrew titles included.
     pub fn book_count(&self) -> usize {
+        self.chosen().count()
+    }
+
+    /// The chosen books' codes: books, then adventures, then homebrew titles. A homebrew tick
+    /// counts only while a listed file holds its title, so a file that went or changed leaves
+    /// no book chosen.
+    pub fn chosen(&self) -> impl Iterator<Item = &String> {
         let sources = &self.config.sources;
-        sources.book.len() + sources.adventure.len() + self.homebrew_chosen.len()
+        let homebrew = self.homebrew_chosen.iter();
+        let listed = move |code: &&String| self.homebrew_books.iter().any(|b| b.code == **code);
+        sources
+            .book
+            .iter()
+            .chain(&sources.adventure)
+            .chain(homebrew.filter(listed))
     }
 
     /// The Books checklist: the game data's books, then the homebrew files' own, by group.

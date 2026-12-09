@@ -826,6 +826,30 @@ fn removing_a_homebrew_file_removes_its_titles_and_their_ticks() {
 }
 
 #[test]
+fn a_listed_homebrew_file_that_cannot_be_read_keeps_its_ticks_until_it_is_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let (engine, events) = start(dir.path());
+    let brew = brew_file(dir.path());
+    let mut profile = create(&engine, &events, "Thursday");
+    profile.config.sources.homebrew = vec![brew.clone()];
+    let mut profile = save(&engine, &events, profile);
+    let supplement = profile.books(&[]).into_iter().find(|b| b.code == "MYSUP");
+    profile.choose(&supplement.unwrap(), true);
+    save(&engine, &events, profile);
+
+    // On an unplugged drive: its titles go, and with them the chosen book, as with any save.
+    let away = dir.path().join("away.json");
+    std::fs::rename(&brew, &away).unwrap();
+    let profile = save(&engine, &events, engine.profiles().remove(0));
+    assert!(profile.books(&[]).is_empty());
+    assert_eq!(profile.book_count(), 0);
+
+    std::fs::rename(&away, &brew).unwrap();
+    let profile = save(&engine, &events, profile);
+    assert_eq!(profile.chosen().collect::<Vec<_>>(), ["MYSUP"]);
+}
+
+#[test]
 fn switching_game_rules_clears_the_ticked_homebrew_titles_too() {
     let dir = tempfile::tempdir().unwrap();
     let (engine, events) = start(dir.path());

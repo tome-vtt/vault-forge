@@ -238,13 +238,7 @@ fn describe(ui: &mut egui::Ui, profile: &Profile, books: &[Book]) {
     let p = theme::palette(ui);
     ui.label(theme::medium("Books").size(16.0));
     ui.weak("Tick the books and adventures you own. Each one becomes notes in the vault.");
-    let sources = &profile.config.sources;
-    let chosen: Vec<&String> = sources
-        .book
-        .iter()
-        .chain(&sources.adventure)
-        .chain(&profile.homebrew_chosen)
-        .collect();
+    let chosen: Vec<&String> = profile.chosen().collect();
     if !chosen.is_empty() {
         ui.add_space(16.0);
         ui.horizontal_wrapped(|ui| {
@@ -336,8 +330,7 @@ fn row_height(phone: bool) -> f32 {
 }
 
 /// One book: its box and name, a Homebrew tag for a homebrew title, its code in Plex Mono and its
-/// year (not on a phone). The whole
-/// row ticks the box. Returns the profile with the book ticked or unticked when it changes.
+/// year (not on a phone). The whole row ticks the box. Returns the profile with the book ticked or unticked when it changes.
 fn row(ui: &mut egui::Ui, profile: &Profile, book: &Book, phone: bool) -> Option<Profile> {
     let p = theme::palette(ui);
     // The row is laid out before its contents, so the box and name stay on top of it.

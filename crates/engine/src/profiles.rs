@@ -289,7 +289,7 @@ impl Profiles {
     /// Writes what a conversion hands the converter to `to`: the profile's file as it is on disk,
     /// with only the homebrew files the conversion reads (see [`Profile::homebrew_to_convert`]).
     /// Returns how many those are.
-    pub(crate) fn write_run_config(&self, id: &str, to: &Path) -> Result<usize, String> {
+    pub(crate) fn write_conversion_config(&self, id: &str, to: &Path) -> Result<usize, String> {
         let profile = self.get(id)?;
         let homebrew = profile.homebrew_to_convert();
         self.files
