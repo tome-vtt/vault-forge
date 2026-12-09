@@ -719,6 +719,23 @@ fn folders_differing_only_in_letter_case_keep_every_new_note_in_a_vault_not_made
 }
 
 #[test]
+fn creating_a_profile_makes_its_vault_folder_not_made_yet() {
+    let address = serve_game_data();
+    let setup = setup(&address);
+    let vault = setup.vault.join("New vault");
+
+    setup.engine.send(Command::CreateProfile(ProfileDraft {
+        name: "Friday".into(),
+        rules: Rules::Dnd5e,
+        address: address.clone(),
+        vault: vault.display().to_string(),
+    }));
+
+    wait(&setup.events, |e| matches!(e, Event::ProfileCreated(_)));
+    assert!(vault.is_dir());
+}
+
+#[test]
 fn a_vault_folder_whose_parent_is_missing_is_refused_and_nothing_is_made() {
     let address = serve_game_data();
     let setup = setup(&address);
@@ -1217,6 +1234,14 @@ fn a_missing_vault_folder_is_reported_and_holds_convert_until_it_is_back() {
     });
     assert_eq!(refused.as_deref(), Some("Find the vault folder first."));
     assert!(!setup.vault.exists(), "Convert does not make the vault");
+
+    // An unplugged drive: a save that keeps the vault still goes ahead, and makes no folder.
+    choose(&setup, &id, &[]);
+    wait(&setup.events, |e| matches!(e, Event::ProfileSaved(_)));
+    assert!(
+        !setup.vault.exists(),
+        "saving does not make a vault it kept"
+    );
 
     // Plugged back in: looking again finds it.
     std::fs::create_dir(&setup.vault).unwrap();
