@@ -178,30 +178,34 @@ impl Profile {
         self.config.sources.book.len() + self.config.sources.adventure.len()
     }
 
-    /// Why Convert is off for the profile, or `None` when it can convert. `converting` is the
-    /// profile whose conversion is running, if one is.
+    /// Why Convert is off for the profile, or `None` when it can convert. `vault_found` is the
+    /// Engine's last [`Event::VaultChecked`] answer for it, `true` until one arrives;
+    /// `converting` is the profile whose conversion is running, if one is.
     pub fn convert_blocker(
         &self,
         data: &HashMap<String, DataState>,
+        vault_found: bool,
         converting: Option<&str>,
     ) -> Option<&'static str> {
         let ready = data.get(&self.address).is_some_and(DataState::can_convert);
-        self.blocker(ready, self.is_downloading(data), converting)
+        self.blocker(ready, self.is_downloading(data), vault_found, converting)
     }
 
-    /// The rule behind Convert: one conversion at a time, no download running, game data
-    /// downloaded and a book chosen.
+    /// The rule behind Convert: one conversion at a time, no download running, the vault folder
+    /// there, game data downloaded and a book chosen.
     fn blocker(
         &self,
         ready: bool,
         downloading: bool,
+        vault_found: bool,
         converting: Option<&str>,
     ) -> Option<&'static str> {
         match converting {
             Some(id) if id == self.id => Some("Converting now."),
             Some(_) => Some("Another profile is converting."),
-            None if downloading => Some("Wait for the download to finish."),
-            None if !ready => Some("Download the game data first."),
+            None if downloading => Some("Waiting for the game data download to finish."),
+            None if !vault_found => Some("Find the vault folder first."),
+            None if !ready => Some("Fix the game data address first."),
             None if self.book_count() == 0 => Some("Choose at least one book first."),
             None => None,
         }
@@ -328,8 +332,12 @@ pub enum Command {
     /// Saves any change to the profile: rules, addresses, vault, converter config, templates or
     /// chosen books. Changing the rules clears the chosen books.
     SaveProfile(Profile),
-    /// Reports the profile's game data and asks the server whether it has newer data.
+    /// Reports the profile's game data and asks the server whether it has newer data; when the
+    /// server cannot be reached, an [`Event::GameDataCheckFailed`] follows the copy's state.
     CheckGameData(String),
+    /// Looks whether the profile's vault folder is there, answering with
+    /// [`Event::VaultChecked`]. Saving a profile with another vault folder looks too.
+    CheckVault(String),
     /// Saves the profile as the screen shows it, then downloads, or updates, its game data.
     /// Nothing downloads when the save is refused.
     DownloadGameData(Profile),
@@ -364,6 +372,18 @@ pub enum Event {
     GameData {
         address: String,
         state: DataState,
+    },
+    /// A [`Command::CheckGameData`] could not reach the server at the address, as with no
+    /// internet connection; the copy already reported stands and still converts.
+    GameDataCheckFailed {
+        address: String,
+    },
+    /// Whether the profile's vault folder `vault` is there; a missing one holds Convert, as on an
+    /// unplugged drive. An answer for a vault the profile has since left is out of date.
+    VaultChecked {
+        id: String,
+        vault: PathBuf,
+        found: bool,
     },
     /// A newer Vault Forge than [`VERSION`] is out; `page` is its release page and `released`
     /// its day, `2026-10-27`, or empty when GitHub does not say.
@@ -563,6 +583,7 @@ impl Engine {
                     self.game_data.check(address);
                 }
             }),
+            Command::CheckVault(id) => profiles.get(&id).map(|p| self.check_vault(p)),
             Command::DownloadGameData(profile)
                 if self.converting_from(&profiles, &download_address(&profile.address)) =>
             {
@@ -620,10 +641,24 @@ impl Engine {
                 self.game_data.check(address);
             }
         }
+        if new.vault != old.vault {
+            self.check_vault(&new);
+        }
         let _ = self.events.send(Event::ProfileSaved(id));
         self.warn(warning);
         self.release_unused(profiles, &old)?;
         Ok(new)
+    }
+
+    /// Reports whether the profile's vault folder is there, from a worker thread: an unplugged
+    /// network drive can take a while to answer.
+    fn check_vault(&self, profile: &Profile) {
+        let (id, vault) = (profile.id.clone(), profile.vault.clone());
+        let events = self.events.clone();
+        std::thread::spawn(move || {
+            let found = vault.is_dir();
+            let _ = events.send(Event::VaultChecked { id, vault, found });
+        });
     }
 
     /// Tells the user about a change that was saved all the same.

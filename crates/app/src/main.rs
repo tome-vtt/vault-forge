@@ -10,6 +10,7 @@ mod last_run;
 mod new_profile;
 mod obsidian_setup;
 mod os_theme;
+mod overview;
 mod setup;
 mod theme;
 

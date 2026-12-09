@@ -49,10 +49,7 @@ impl GameDataSection {
         profile: &Profile,
         data: &HashMap<String, DataState>,
     ) {
-        let kind = match profile.rules {
-            Rules::Dnd5e => "5eTools",
-            Rules::Pf2e => "Pf2eTools",
-        };
+        let kind = data_kind(profile.rules);
         let about = format!(
             "The {kind} data the books are read from. Paste its download address \
              once; Vault Forge downloads, unpacks and updates it."
@@ -277,8 +274,16 @@ impl GameDataSection {
     }
 }
 
+/// Whose game data the rules read: "5eTools" or "Pf2eTools".
+pub(crate) fn data_kind(rules: Rules) -> &'static str {
+    match rules {
+        Rules::Dnd5e => "5eTools",
+        Rules::Pf2e => "Pf2eTools",
+    }
+}
+
 /// "412 MB" or "3.2 GB", as the demo writes sizes.
-fn size(bytes: u64) -> String {
+pub(crate) fn size(bytes: u64) -> String {
     match bytes {
         b if b >= 1_000_000_000 => format!("{:.1} GB", b as f64 / 1e9),
         b if b >= 1_000_000 => format!("{} MB", b / 1_000_000),
