@@ -112,11 +112,25 @@ h1 { margin: 0; font-size: var(--fs-title); line-height: 28px; font-weight: 600;
 
 .titlerow .act-col { margin-left: auto; display: flex; flex-direction: column; align-items: flex-end; }
 .why { margin: 8px 0 0; color: var(--muted); font-size: var(--fs-small); text-align: right; max-width: 260px; }
-.why[hidden] { display: none; }
+.why:empty { display: none; }
+/* long names wrap or truncate instead of pushing the layout */
+.titlerow > div:first-child { min-width: 0; }
+h1, .sub, .status .v > * { overflow-wrap: anywhere; }
+.nav .name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.crumb { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.top .right { flex: none; white-space: nowrap; }
+/* the sheet may shrink below its content's natural width; long text wraps inside it */
+.app { grid-template-columns: var(--sidebar-width) minmax(0, 1fr); }
+.sheet { min-width: 0; }
+@media (forced-colors: active) {
+  .step.done { border-color: CanvasText; }
+  .track i { background: Highlight; }
+  .pill { border: 1px solid; }
+}
 
 /* overview: one status line per part of the profile */
 .status { list-style: none; margin: var(--gap) 0 0; padding: 0; border: 1px solid var(--border); border-radius: var(--radius-card); }
-.status > li { display: grid; grid-template-columns: 180px 1fr auto; gap: 4px 24px; align-items: center; padding: 16px 20px; border-top: 1px solid var(--rule); }
+.status > li { display: grid; grid-template-columns: minmax(120px, 180px) 1fr auto; gap: 4px 24px; align-items: center; padding: 16px 20px; border-top: 1px solid var(--rule); }
 .status > li:first-child { border-top: 0; }
 .status .k { font-weight: 500; display: flex; gap: 10px; align-items: center; }
 .status .v { min-width: 0; display: flex; flex-direction: column; gap: 4px; }
@@ -332,6 +346,9 @@ dialog .acts { display: flex; justify-content: flex-end; gap: 8px; margin-top: 2
   <button data-demo="dl">Downloading data</button>
   <button data-demo="baddata">Wrong download</button>
   <button data-demo="unset">Profile not set up</button>
+  <button data-demo="novault">Vault missing</button>
+  <button data-demo="offline">Offline</button>
+  <button data-demo="long">Long names</button>
   <button data-demo="first">First run</button>
 </nav>
 
@@ -381,18 +398,18 @@ dialog .acts { display: flex; justify-content: flex-end; gap: 8px; margin-top: 2
             <button class="btn" id="cancel-btn" hidden>Cancel</button>
             <button class="btn primary" id="convert-btn" aria-describedby="convert-why"></button>
           </div>
-          <p class="why" id="convert-why" hidden></p>
+          <p class="why" id="convert-why" aria-live="polite"></p>
         </div>
       </div>
       <div class="tabs" role="tablist">
-        <button class="tab" role="tab" data-tab="overview" aria-selected="true">Overview</button>
-        <button class="tab" role="tab" data-tab="settings" aria-selected="false">Settings</button>
-        <button class="tab" role="tab" data-tab="run" aria-selected="false">Last run <span class="pill neutral" id="run-pill">Converted</span></button>
+        <button class="tab" role="tab" id="tab-overview" aria-controls="t-overview" data-tab="overview" aria-selected="true">Overview</button>
+        <button class="tab" role="tab" id="tab-settings" aria-controls="t-settings" data-tab="settings" aria-selected="false">Settings</button>
+        <button class="tab" role="tab" id="tab-run" aria-controls="t-run" data-tab="run" aria-selected="false">Last run <span class="pill neutral" id="run-pill">Converted</span></button>
       </div>
 
-      <div id="t-overview"></div>
+      <div id="t-overview" role="tabpanel" aria-labelledby="tab-overview"></div>
 
-      <div id="t-settings" hidden>
+      <div id="t-settings" role="tabpanel" aria-labelledby="tab-settings" hidden>
         <div class="row" id="row-data">
           <div><h2>Game data</h2><p class="desc">The <span id="data-kind">5eTools</span> data the books are read from. Paste its download address once; Vault Forge downloads, unpacks and updates it.</p></div>
           <div class="panel">
@@ -469,7 +486,7 @@ dialog .acts { display: flex; justify-content: flex-end; gap: 8px; margin-top: 2
         </details>
       </div>
 
-      <div id="t-run" hidden></div>
+      <div id="t-run" role="tabpanel" aria-labelledby="tab-run" hidden></div>
     </section>
 
     <!-- obsidian setup -->
@@ -573,6 +590,8 @@ const PROFILES = [
   { id: 'thursday', name: 'Thursday campaign', sys: '5e', chosen: ['XPHB','XDMG','XMM','XGE','TCE','CoS'] },
   { id: 'vaults', name: 'Abomination Vaults', sys: 'pf2e', chosen: ['PC1','GMC','MC','AV'] },
   { id: 'solo', name: 'Solo one-shots', sys: '5e', chosen: [] },
+  // demo only: worst-case text, shown in the sidebar only while chosen
+  { id: 'long', name: 'Die Gruft der vergessenen Könige – Mittwochsrunde mit den Leuten aus der Uni', sys: '5e', chosen: ['XPHB','XDMG','XMM','XGE','TCE','MPMM','VGM','MTF','FTD','BGG','BMT','VRGR','SCAG','ERLW','EGW','GGR','MOT','CoS','LMoP','PaBTSO','HotDQ','PotA','OotA','SKT','TftYP','ToA','WDH','WDMM','BGDIA','IDRotF','CM','WBtW','VEoR'] },
 ];
 // last run of the Thursday profile: notes written per folder, from counting the output folders
 const LAST_RUN = {
@@ -599,16 +618,17 @@ const SWITCHES = [
 const S = { profile: 'thursday', view: 'profile', tab: 'overview', run: 'done', show: 'all', q: '', baddata: false, first: false, sw: Object.fromEntries(SWITCHES.map(s => [s[0], s[3]])) };
 const $ = s => document.querySelector(s);
 const prof = () => PROFILES.find(p => p.id === S.profile);
+const hasRun = p => p.id === 'thursday' || p.id === 'long';
 const fmt = n => n.toLocaleString('en-GB');
 const dur = s => `${Math.floor(s / 60)} m ${s % 60} s`;
 const bookName = id => { for (const [, rows] of BOOKS[prof().sys]) for (const r of rows) if (r[0] === id) return r; };
 const allBooks = () => BOOKS[prof().sys].flatMap(g => g[1]);
 
 function renderSide() {
-  $('#profiles').innerHTML = S.first ? '' : PROFILES.map(p =>
+  $('#profiles').innerHTML = S.first ? '' : PROFILES.filter(p => p.id !== 'long' || S.profile === 'long').map(p =>
     `<button class="nav" data-profile="${p.id}" ${S.view === 'profile' && S.profile === p.id ? 'aria-current="page"' : ''}>
       <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2.5 4.5a1 1 0 0 1 1-1h3l1.5 1.5h4.5a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1h-9a1 1 0 0 1-1-1z" stroke-linejoin="round"/></svg>
-      ${p.name}<span class="sys">${p.sys === '5e' ? '5e' : 'PF2e'}</span></button>`).join('');
+      <span class="name" title="${p.name}">${p.name}</span><span class="sys">${p.sys === '5e' ? '5e' : 'PF2e'}</span></button>`).join('');
   document.querySelectorAll('.side .bottom .nav, .side .add').forEach(b => b.toggleAttribute('aria-current', b.dataset.go === S.view));
   document.querySelectorAll('.side .nav[aria-current]').forEach(b => b.setAttribute('aria-current', 'page'));
 }
@@ -647,7 +667,7 @@ function renderSetup() {
     : S.baddata
     ? `<span class="pill bad">Not game data</span> That download has no <code class="mono">books.json</code>, so it isn't ${pf ? 'Pf2eTools' : '5eTools'} data. Check the address and download again.`
     : `<span class="pill ok">Ready</span> <span class="num">${allBooks().length} books and adventures · 412 MB · downloaded 26 Oct 2026, up to date</span>`;
-  $('#vault-hint').innerHTML = p.id === 'thursday'
+  $('#vault-hint').innerHTML = hasRun(p)
     ? `<span class="pill warn">Has notes</span> ${fmt(total)} notes from the last conversion. Converting again replaces them.`
     : `<span class="pill neutral">Empty</span> No converted notes in this vault yet.`;
   $('#files').innerHTML = HOMEBREW.map(f => `<li><span class="mono">${f}</span><button class="btn text" aria-label="Remove ${f}">Remove</button></li>`).join('');
@@ -682,7 +702,7 @@ const logHtml = (lines, only) => lines.filter(l => !only || l[0]).map(([k, t]) =
 
 function renderRun() {
   const p = prof(), el = $('#t-run');
-  if (p.id !== 'thursday' && S.run !== 'running') { el.innerHTML = `<div class="never">Not converted yet. Finish the steps on Overview, then press Convert.</div>`; return; }
+  if (!hasRun(p) && S.run !== 'running') { el.innerHTML = `<div class="never">Not converted yet. Finish the steps on Overview, then press Convert.</div>`; return; }
   if (S.run === 'running') {
     el.innerHTML = `<div class="progress"><div class="line"><span class="now">Writing compendium/spells</span><span class="el num">0 m 38 s</span></div><div class="track" role="progressbar" aria-label="Converting"><i></i></div><p class="num">1,408 bestiary and 1,127 item notes written so far. The converter does not report a total, so there is no percentage.</p></div>
       <div class="card logcard"><div class="head"><h2>Log</h2><span class="right">Live</span></div><pre class="log">${logHtml(LOG_DONE.slice(0, 8))}</pre></div>`;
@@ -717,6 +737,7 @@ function renderRun() {
 function blocked() {
   if (S.run === 'running') return '';
   if (S.dl) return 'Waiting for the game data download to finish.';
+  if (S.novault) return 'Find the vault folder first.';
   if (S.baddata) return 'Fix the game data address first.';
   if (!prof().chosen.length) return 'Choose at least one book first.';
   return '';
@@ -727,15 +748,17 @@ const SHIELD = '<svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="tru
 
 function renderOverview() {
   const p = prof(), pf = p.sys === 'pf2e', n = p.chosen.length;
-  const converted = p.id === 'thursday';
-  const vault = { thursday: 'Thursday Campaign', vaults: 'Abomination Vaults', solo: 'Solo one-shots' }[p.id];
+  const converted = hasRun(p);
+  const vault = { thursday: 'Thursday Campaign', vaults: 'Abomination Vaults', solo: 'Solo one-shots', long: 'Die Gruft der vergessenen Könige – Kampagnenarchiv 2026 (über OneDrive geteilt mit der ganzen Gruppe)' }[p.id];
   // a profile never converted shows its parts as numbered steps that tick off
   const key = (i, label, done) => converted ? `<span class="k">${label}</span>`
     : `<span class="k"><span class="step${done ? ' done' : ''}" aria-hidden="true">${done ? TICK : i}</span>${label}<span class="sr">${done ? ', done' : ', to do'}</span></span>`;
   const act = (label, attr) => `<button class="btn" ${attr}>${label}</button>`;
 
   const dataOk = !S.dl && !S.baddata;
-  const data = S.dl
+  const data = S.offline
+    ? [`<span class="line"><span class="pill warn">Couldn't check</span><span class="num">${allBooks().length} books and adventures</span></span><span class="muted">No internet connection. The data you already have still works, so you can convert.</span>`, act('Try again', 'data-recheck')]
+    : S.dl
     ? [`<span class="line"><span class="pill neutral">Downloading</span><span class="num">148 MB so far, 0 m 21 s</span></span><div class="track" role="progressbar" aria-label="Downloading game data"><i></i></div>`, act('Cancel', 'data-dlcancel')]
     : S.baddata
     ? [`<span class="line"><span class="pill bad">Not game data</span>That download isn't ${pf ? 'Pf2eTools' : '5eTools'} data.</span><span class="muted">Check the address you pasted and download again.</span>`, act('Fix address', 'data-fix')]
@@ -746,8 +769,10 @@ function renderOverview() {
     ? [`<span class="line num">${n} book${n === 1 ? '' : 's'} chosen</span><span class="muted">${names.slice(0, 3).join(', ')}${n > 3 ? `, and ${n - 3} more` : ''}</span>`, act('Change books', 'data-goto="books"')]
     : [`<span class="line">No books chosen yet</span><span class="muted">Tick the books and adventures you own.</span>`, act('Choose books', 'data-goto="books"')];
 
-  const vaultRow = [`<span class="line">${vault}</span><span class="muted">Notes go into <code class="mono">compendium</code> and <code class="mono">rules</code>. Nothing else in the vault is touched.</span>`,
-    converted ? act('Open in Obsidian', '') : act('Change vault', 'data-goto="vault"')];
+  const vaultRow = S.novault
+    ? [`<span class="line"><span class="pill bad">Can't find it</span>${vault}</span><span class="muted">The folder <code class="mono">D:\\Obsidian\\Thursday Campaign</code> isn't there. If it's on a drive that's unplugged, plug it in and look again.</span>`, act('Look again', 'data-recheck') + act('Choose vault', 'data-goto="vault"')]
+    : [`<span class="line">${vault}</span><span class="muted">Notes go into <code class="mono">compendium</code> and <code class="mono">rules</code>. Nothing else in the vault is touched.</span>`,
+      converted ? act('Open in Obsidian', '') : act('Change vault', 'data-goto="vault"')];
 
   let run;
   if (S.run === 'running') run = [`<span class="line"><span class="pill neutral">Converting</span><span class="num">Writing compendium/spells · 0 m 38 s</span></span><div class="track" role="progressbar" aria-label="Converting"><i></i></div><span class="muted">Working in a separate folder. Your vault changes only when this finishes.</span>`, act('See progress', 'data-tab="run"')];
@@ -758,7 +783,7 @@ function renderOverview() {
   const rows = [
     [key(1, 'Game data', dataOk), data],
     [key(2, 'Books', n > 0), books],
-    [key(3, 'Vault', true), vaultRow],
+    [key(3, 'Vault', !S.novault), vaultRow],
     [converted ? key(4, 'Last run') : '<span class="k">Last run</span>', run],
   ];
   $('#t-overview').innerHTML = `<ul class="status" aria-label="${converted ? 'Profile status' : 'Steps to set up this profile'}">${rows.map(([k, [v, a]]) => `<li>${k}<div class="v">${v}</div><div class="acts">${a}</div></li>`).join('')}</ul>
@@ -769,16 +794,16 @@ function renderProfile() {
   const p = prof(), n = p.chosen.length;
   $('#p-name').textContent = p.name;
   const sysName = p.sys === '5e' ? 'D&D 5e' : 'Pathfinder 2e';
-  const last = p.id === 'thursday' ? (S.run === 'failed' ? 'last attempt failed today, 10:02' : `last converted ${LAST_RUN.when}`) : 'not converted yet';
-  $('#p-sub').textContent = S.run === 'running' && p.id === 'thursday' ? `${sysName} · converting ${n} books` : `${sysName} · ${n} books · ${last}`;
+  const last = hasRun(p) ? (S.run === 'failed' ? 'last attempt failed today, 10:02' : `last converted ${LAST_RUN.when}`) : 'not converted yet';
+  $('#p-sub').textContent = S.run === 'running' ? `${sysName} · converting ${n} books` : `${sysName} · ${n} books · ${last}`;
   const btn = $('#convert-btn');
   btn.textContent = S.run === 'running' ? 'Converting…' : n ? `Convert ${n} book${n === 1 ? '' : 's'}` : 'Convert';
   const why = blocked();
   btn.disabled = S.run === 'running' || !!why;
-  $('#convert-why').textContent = why; $('#convert-why').hidden = !why;
+  $('#convert-why').textContent = why;
   $('#cancel-btn').hidden = S.run !== 'running';
   const pill = $('#run-pill');
-  const st = p.id !== 'thursday' ? ['neutral', 'None'] : { done: ['ok', 'Converted'], running: ['neutral', 'Running'], failed: ['bad', 'Failed'], ready: ['ok', 'Converted'] }[S.run];
+  const st = !hasRun(p) ? ['neutral', 'None'] : { done: ['ok', 'Converted'], running: ['neutral', 'Running'], failed: ['bad', 'Failed'], ready: ['ok', 'Converted'] }[S.run];
   pill.className = 'pill ' + st[0]; pill.textContent = st[1];
   document.querySelectorAll('[data-tab]').forEach(t => t.setAttribute('aria-selected', t.dataset.tab === S.tab));
   ['overview', 'settings', 'run'].forEach(t => $('#t-' + t).hidden = S.tab !== t);
@@ -809,18 +834,22 @@ document.addEventListener('click', e => {
   else if (d.fix) { S.tab = 'settings'; render(); $('#data-path').focus(); }
   else if (d.goto) { S.tab = 'settings'; render(); const row = $('#row-' + d.goto); row.scrollIntoView({ block: 'start' }); row.querySelector('input').focus({ preventScroll: true }); }
   else if (d.dlcancel !== undefined) { S.dl = false; render(); }
+  else if (d.recheck !== undefined) { S.novault = false; S.offline = false; render(); }
   else if (d.open !== undefined) $('#side').classList.add('open');
   else if (d.close !== undefined) $('#side').classList.remove('open');
   else if (d.dlg) { t.closest('dialog').close(); if (d.dlg === 'go') { S.run = 'running'; S.tab = 'overview'; render(); } }
   else if (t.id === 'convert-btn') {
-    if (prof().id === 'thursday') { $('#ow-body').textContent = `This vault has ${fmt(total)} notes from the conversion on ${LAST_RUN.when}. Converting again rewrites the two folders below, so any edits you made inside them will be lost.`; $('#overwrite').showModal(); }
+    if (hasRun(prof())) { $('#ow-body').textContent = `This vault has ${fmt(total)} notes from the conversion on ${LAST_RUN.when}. Converting again rewrites the two folders below, so any edits you made inside them will be lost.`; $('#overwrite').showModal(); }
     else { S.run = 'running'; S.tab = 'overview'; render(); }
   }
   else if (t.id === 'cancel-btn') { S.run = 'done'; render(); }
   else if (t.id === 'delete-btn') $('#delete-dlg').showModal();
   else if (d.demo) {
     document.querySelectorAll('[data-demo]').forEach(b => b.setAttribute('aria-pressed', b === t));
-    Object.assign(S, { profile: 'thursday', view: 'profile', baddata: false, first: false, dl: false });
+    Object.assign(S, { profile: 'thursday', view: 'profile', baddata: false, first: false, dl: false, novault: false, offline: false });
+    if (d.demo === 'novault') Object.assign(S, { run: 'done', tab: 'overview', novault: true });
+    if (d.demo === 'offline') Object.assign(S, { run: 'done', tab: 'overview', offline: true });
+    if (d.demo === 'long') Object.assign(S, { profile: 'long', run: 'done', tab: 'overview' });
     if (d.demo === 'dl') Object.assign(S, { run: 'done', tab: 'overview', dl: true });
     if (d.demo === 'ready') Object.assign(S, { run: 'done', tab: 'overview' });
     if (d.demo === 'running') Object.assign(S, { run: 'running', tab: 'overview' });
@@ -844,6 +873,13 @@ document.addEventListener('click', e => { const t = e.target.closest('[data-them
 applyTheme();
 $('#book-search').addEventListener('input', e => { S.q = e.target.value; renderBooks(); });
 render();
+// arrow keys move between tabs, as tabs do in a desktop app
+document.querySelector('.tabs').addEventListener('keydown', e => {
+  if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+  const tabs = [...document.querySelectorAll('[role="tab"]')];
+  const next = tabs[(tabs.indexOf(e.target.closest('[role="tab"]')) + (e.key === 'ArrowRight' ? 1 : tabs.length - 1)) % tabs.length];
+  S.tab = next.dataset.tab; render(); next.focus();
+});
 // ?demo=<state> opens a demo state directly, for screenshots
 const demo = new URLSearchParams(location.search).get('demo');
 if (demo) document.querySelector(`[data-demo="${demo}"]`)?.click();
