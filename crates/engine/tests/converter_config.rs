@@ -15,7 +15,8 @@ fn create(engine: &Engine, events: &Receiver<Event>, rules: Rules) -> Profile {
         name: "Thursday".into(),
         rules,
         address: "http://127.0.0.1:1/data.zip".into(),
-        vault: "/vaults/thursday".into(),
+        // A folder that is there, so saving makes none.
+        vault: std::env::temp_dir().display().to_string(),
     }));
     assert!(
         events
@@ -236,10 +237,7 @@ fn a_profile_without_a_vault_is_refused() {
             .try_iter()
             .any(|e| matches!(e, Event::Failed(m) if m == "A profile needs a vault folder."))
     );
-    assert_eq!(
-        engine.profiles()[0].vault,
-        PathBuf::from("/vaults/thursday")
-    );
+    assert_eq!(engine.profiles()[0].vault, std::env::temp_dir());
 }
 
 #[test]
@@ -261,11 +259,11 @@ fn a_vault_of_spaces_is_refused_and_a_vault_is_trimmed() {
         &engine,
         &events,
         Profile {
-            vault: PathBuf::from(" /v "),
+            vault: PathBuf::from(format!(" {} ", dir.path().display())),
             ..profile
         },
     );
-    assert_eq!(engine.profiles()[0].vault, PathBuf::from("/v"));
+    assert_eq!(engine.profiles()[0].vault, dir.path());
 }
 
 #[test]

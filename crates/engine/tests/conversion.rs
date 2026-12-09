@@ -699,6 +699,51 @@ fn folders_differing_only_in_letter_case_keep_every_new_note() {
     }
 }
 
+#[test]
+fn folders_differing_only_in_letter_case_keep_every_new_note_in_a_vault_not_made_yet() {
+    let address = serve_game_data();
+    let setup = setup(&address);
+    let id = setup.engine.profiles()[0].id.clone();
+    let vault = setup.vault.join("New vault");
+    let mut profile = choose(&setup, &id, &["XPHB"]);
+    profile.vault = vault.clone();
+    profile.config.paths.compendium = "Compendium/".into();
+    profile.config.paths.rules = "compendium/".into();
+    setup.engine.send(Command::SaveProfile(profile));
+
+    let (_, converted, message) = convert(&setup, &id);
+
+    assert!(converted, "{message}");
+    assert!(vault.join("Compendium/XPHB.md").is_file());
+    assert!(vault.join("compendium/conditions.md").is_file());
+}
+
+#[test]
+fn a_vault_folder_whose_parent_is_missing_is_refused_and_nothing_is_made() {
+    let address = serve_game_data();
+    let setup = setup(&address);
+    let profile = setup.engine.profiles().remove(0);
+    let parent = setup.vault.join("Typo");
+    let vault = parent.join("New vault");
+    let _ = setup.events.try_iter().count();
+
+    setup
+        .engine
+        .send(Command::SaveProfile(vault_forge_engine::Profile {
+            vault: vault.clone(),
+            ..profile.clone()
+        }));
+
+    let refused = setup.events.try_iter().find_map(|e| match e {
+        Event::Failed(message) => Some(message),
+        _ => None,
+    });
+    let refused = refused.expect("the save is refused");
+    assert!(refused.contains(&parent.display().to_string()), "{refused}");
+    assert!(!parent.exists(), "no folder is made");
+    assert_eq!(setup.engine.profiles()[0].vault, profile.vault);
+}
+
 #[cfg(unix)]
 #[test]
 fn counting_converted_notes_does_not_follow_a_symlink_loop() {
@@ -1180,7 +1225,7 @@ fn a_missing_vault_folder_is_reported_and_holds_convert_until_it_is_back() {
 }
 
 #[test]
-fn choosing_another_vault_folder_reports_whether_it_is_there() {
+fn choosing_another_vault_folder_makes_it_and_reports_it_is_there() {
     let address = serve_game_data();
     let setup = setup(&address);
     let profile = setup.engine.profiles().remove(0);
@@ -1189,10 +1234,11 @@ fn choosing_another_vault_folder_reports_whether_it_is_there() {
     setup
         .engine
         .send(Command::SaveProfile(vault_forge_engine::Profile {
-            vault: elsewhere,
+            vault: elsewhere.clone(),
             ..profile.clone()
         }));
-    assert!(!vault_found(&setup, &profile.id));
+    assert!(vault_found(&setup, &profile.id));
+    assert!(elsewhere.is_dir());
 
     setup
         .engine

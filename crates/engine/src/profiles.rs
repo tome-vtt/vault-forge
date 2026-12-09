@@ -218,6 +218,10 @@ impl Profiles {
         homebrew.retain(|f| listed.insert(f.clone()));
         let (template, unread) = self.templates(&profile);
         profile.config.template = template;
+        // Only a vault this save sets is made, so a profile on an unplugged drive still saves.
+        if old.is_none_or(|old| old.vault != profile.vault) {
+            make_vault(&profile.vault)?;
+        }
         self.files
             .save(&profile)
             .map_err(|e| format!("Could not save the profile: {e}"))?;
@@ -385,6 +389,22 @@ fn converter_path(path: &Path) -> PathBuf {
         true => PathBuf::from(path.to_string_lossy().replace('\\', "/")),
         false => path.to_path_buf(),
     }
+}
+
+/// Makes a vault folder that is not there yet, but only inside a folder that is: a missing parent
+/// is more likely a typo or an unplugged drive than a new vault.
+fn make_vault(vault: &Path) -> Result<(), String> {
+    if vault.exists() {
+        return Ok(());
+    }
+    let parent = vault.parent().unwrap_or(Path::new(""));
+    if !parent.is_dir() {
+        return Err(format!(
+            "Vault Forge can't find the folder {}, so it did not make the vault folder inside it. Check the vault folder's path.",
+            parent.display()
+        ));
+    }
+    std::fs::create_dir(vault).map_err(|e| format!("Could not make the vault folder: {e}"))
 }
 
 /// A compendium or rules folder as the converter config writes it, `name/`, refused when it is

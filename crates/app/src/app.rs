@@ -1336,7 +1336,7 @@ mod tests {
                 .accesskit_node()
                 .is_disabled()
         );
-        harness.state_mut().new_profile.draft.vault = "/vault".into();
+        harness.state_mut().new_profile.draft.vault = std::env::temp_dir().display().to_string();
         harness.run();
         assert!(
             !harness
@@ -1354,7 +1354,7 @@ mod tests {
             name: "Thursday campaign".into(),
             rules: Rules::Pf2e,
             address: "https://example.test/data.zip".into(),
-            vault: "/vault".into(),
+            vault: std::env::temp_dir().display().to_string(),
         };
         harness.run();
         harness.get_by_label("Create profile").click();
@@ -1416,7 +1416,7 @@ mod tests {
             rules: Rules::Dnd5e,
             // Nothing listens there, so the check on opening fails at once and quietly.
             address: "http://127.0.0.1:1/data.zip".into(),
-            vault: "/vault".into(),
+            vault: std::env::temp_dir().display().to_string(),
         }));
         let (events, received) = std::sync::mpsc::channel();
         let harness = Harness::builder()
@@ -1483,8 +1483,8 @@ mod tests {
             .is_disabled()
     }
 
-    /// Whether the Engine was sent Convert: the test's Engine has no game data of its own (nor,
-    /// on "/vault", a vault folder), so it refuses every Convert one of these ways.
+    /// Whether the Engine was sent Convert: the test's Engine has no game data of its own, so it
+    /// refuses every Convert one of these ways.
     fn convert_sent(heard: &Receiver<Event>) -> bool {
         let refusals = [
             "Find the vault folder first.",
@@ -1622,7 +1622,7 @@ mod tests {
 
         game_data(&events, ready());
         let id = harness.state().engine.profiles()[0].id.clone();
-        let vault = "/vault".into();
+        let vault = std::env::temp_dir();
         events
             .send(Event::VaultChecked {
                 id,
@@ -1694,7 +1694,7 @@ mod tests {
         harness.run();
         assert!(harness.query_by_label("Can't find it").is_none());
 
-        let vault = "/vault".into();
+        let vault = std::env::temp_dir();
         events
             .send(Event::VaultChecked {
                 id,
@@ -2349,7 +2349,7 @@ mod tests {
                 name: "Thursday".into(),
                 rules: Rules::Dnd5e,
                 address: "http://127.0.0.1:1/data.zip".into(),
-                vault: "/vault".into(),
+                vault: std::env::temp_dir().display().to_string(),
             }));
         forward(&heard, &events, |e| matches!(e, Event::ProfileCreated(_)));
         harness.run();
@@ -2388,7 +2388,7 @@ mod tests {
                 name: "Thursday".into(),
                 rules: Rules::Dnd5e,
                 address: "http://127.0.0.1:1/other.zip".into(),
-                vault: "/other".into(),
+                vault: dir.path().join("other").display().to_string(),
             }));
         forward(&heard, &events, |e| matches!(e, Event::ProfileCreated(_)));
         harness.run();
@@ -2405,7 +2405,10 @@ mod tests {
         let app = harness.state();
         let game_data = app.game_data.as_ref().unwrap();
         assert_eq!(game_data.address, "http://127.0.0.1:1/other.zip");
-        assert_eq!(app.setup.as_ref().unwrap().vault, "/other");
+        assert_eq!(
+            app.setup.as_ref().unwrap().vault,
+            dir.path().join("other").display().to_string()
+        );
         assert_eq!(app.books.as_ref().unwrap().search, "");
     }
 
@@ -3564,7 +3567,7 @@ mod tests {
             name: "Thursday".into(),
             rules: Rules::Dnd5e,
             address: "http://127.0.0.1:1/data.zip".into(),
-            vault: "/vault".into(),
+            vault: std::env::temp_dir().display().to_string(),
         };
         harness.run();
         harness.get_by_label("Create profile").click();
@@ -3814,7 +3817,7 @@ mod tests {
                 name: "Wednesday".into(),
                 rules: Rules::Dnd5e,
                 address: "http://127.0.0.1:1/data.zip".into(),
-                vault: "/vault".into(),
+                vault: std::env::temp_dir().display().to_string(),
             }));
         let mut second = harness.state().engine.profiles()[1].clone();
         assert_eq!(second.name, "Wednesday", "Thursday is the first profile");

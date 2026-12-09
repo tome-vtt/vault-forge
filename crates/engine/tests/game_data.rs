@@ -865,7 +865,7 @@ fn an_address_is_refused_for_book_images_when_it_is_game_data_and_the_other_way_
         name: "Friday".into(),
         rules: Rules::Dnd5e,
         address: images,
-        vault: "/vaults/friday".into(),
+        vault: std::env::temp_dir().display().to_string(),
     }));
     assert!(events.try_iter().any(|e| matches!(e, Event::Failed(_))));
     assert_eq!(engine.profiles().len(), 1);

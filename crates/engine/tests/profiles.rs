@@ -9,7 +9,8 @@ fn draft(name: &str) -> ProfileDraft {
         name: name.into(),
         rules: Rules::Dnd5e,
         address: "http://127.0.0.1:1/data.zip".into(),
-        vault: "/vaults/thursday".into(),
+        // A folder that is there, so saving makes none.
+        vault: std::env::temp_dir().display().to_string(),
     }
 }
 
@@ -97,7 +98,7 @@ fn a_rename_persists_across_restart() {
     assert_eq!(profiles[0].name, "Friday");
     assert_eq!(profiles[0].rules, Rules::Dnd5e);
     assert_eq!(profiles[0].address, "http://127.0.0.1:1/data.zip");
-    assert_eq!(profiles[0].vault, Path::new("/vaults/thursday"));
+    assert_eq!(profiles[0].vault, std::env::temp_dir());
     assert!(!profiles[0].images);
 }
 
