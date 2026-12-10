@@ -10,7 +10,7 @@ use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
-use crate::game_data::GameData;
+use crate::game_data::{GameData, Kind};
 use crate::last_run::{self, LastRuns};
 use crate::profiles::{Profiles, vault_folder};
 use crate::{ConvertedNotes, Event, Fix, LastRun, Profile, converter, holding_folder};
@@ -48,7 +48,8 @@ impl Conversion {
         self.running.lock().unwrap().as_ref().map(|r| r.id.clone())
     }
 
-    /// Starts converting the profile from its config file and its game data's `data` folder,
+    /// Starts converting the profile from its config file, less any homebrew file with every
+    /// title unticked, and its game data's `data` folder,
     /// unless [`Profile::blocker`] refuses it: one conversion at a time across the app, no
     /// download running, the vault folder there, game data downloaded and a book chosen.
     pub(crate) fn start(
@@ -71,8 +72,13 @@ impl Conversion {
             return Err(reason.into());
         }
         let data = data.unwrap_or_default();
-        profiles.refresh_templates(id)?;
-        let (profile, config) = (profiles.get(id)?, profiles.file(id));
+        let images = p
+            .downloads()
+            .iter()
+            .find(|(_, kind)| *kind == Kind::Images)
+            .and_then(|(address, _)| game_data.images_folder(address));
+        profiles.refresh_config(id, images.as_deref())?;
+        let profile = profiles.get(id)?;
         let checked = checked_folders(profile)?;
         if holding_folder::holds_old_folders(&profile.vault) {
             return Err(format!(
@@ -85,6 +91,14 @@ impl Conversion {
             .map_err(|e| format!("Could not make the holding folder in the vault: {e}"))?;
         // Probed only now: the holding folder is the one entry sure to be on the vault's own disk.
         let folders = replaced(checked, case_blind([holding.clone()]));
+        // Beside the notes, so it goes with the holding folder; the converter reads a relative
+        // homebrew path from its working folder, not the config's.
+        let config = holding.join(CONVERSION_CONFIG);
+        let (homebrew, picture_warnings) = profiles
+            .write_conversion_config(id, &config, &folders)
+            .inspect_err(|_| {
+                let _ = holding_folder::discard(&holding);
+            })?;
         let started = converter::start(&self.converter, &config, profile.rules, &data, &holding);
         let (child, lines) = started.map_err(|e| {
             let _ = holding_folder::discard(&holding);
@@ -92,7 +106,7 @@ impl Conversion {
         })?;
         let id = profile.id.clone();
         let (started, clock) = (SystemTime::now(), Instant::now());
-        let (books, homebrew) = (profile.book_count(), profile.config.sources.homebrew.len());
+        let books = profile.book_count();
         *running = Some(Running {
             id: id.clone(),
             cancelled: false,
@@ -122,7 +136,8 @@ impl Conversion {
         let (vault, last_runs) = (profile.vault.clone(), self.last_runs.clone());
         std::thread::spawn(move || {
             let mut log = Vec::new();
-            for line in lines {
+            // The Engine's own warnings lead the log, so the run lists them with the converter's.
+            for line in picture_warnings.into_iter().chain(lines) {
                 log.push(line.clone());
                 let id = id.clone();
                 let _ = events.send(Event::ConversionLog { id, line });
@@ -198,6 +213,9 @@ impl Drop for Conversion {
         }
     }
 }
+
+/// The converter config a conversion runs from, in the holding folder.
+const CONVERSION_CONFIG: &str = "converter-config.yaml";
 
 const CANCELLED: &str = "Conversion cancelled, so your vault was not changed.";
 

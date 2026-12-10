@@ -4,7 +4,11 @@
 //! one into its rules folder; a book named with a slash (`bestiary/MM`) goes into a folder of the
 //! compendium. Each book note carries a tag behind the config's `tagPrefix` and a slash, when it
 //! has one, as the converter writes them. It prints `Template <type>: <path>` for each template
-//! the config names. A chosen book named EXIT1 or EXIT2 makes it end with that exit code once its
+//! the config names, `Images <internalRoot> copyInternal <true|false>` when the config names a
+//! picture folder, `Homebrew <path>` for each homebrew file, and `Fallback <picture>: <path>` for
+//! each `images.fallbackPaths` entry, its `file:` URL read back into a path as the converter reads
+//! it. A chosen book named EXIT1 or
+//! EXIT2 makes it end with that exit code once its
 //! notes are written; EARLY2 makes it end with exit code 2 before writing any; HANG makes it wait
 //! until it is killed.
 use std::io::Write;
@@ -47,6 +51,23 @@ fn main() {
             println!("Template {key}: {path}");
         }
     }
+    if let Some(root) = config["images"]["internalRoot"].as_str() {
+        let copy = config["images"]["copyInternal"].as_bool().unwrap_or(false);
+        println!("Images {root} copyInternal {copy}");
+    }
+    if let Some(fallbacks) = config["images"]["fallbackPaths"].as_mapping() {
+        for (key, url) in fallbacks {
+            let (key, url) = (key.as_str().unwrap(), url.as_str().unwrap());
+            println!("Fallback {key}: {}", file_url_path(url));
+        }
+    }
+    for brew in config["sources"]["homebrew"]
+        .as_sequence()
+        .into_iter()
+        .flatten()
+    {
+        println!("Homebrew {}", brew.as_str().unwrap());
+    }
     println!("Reading {data}");
     if !Path::new(&data).join("books.json").is_file() {
         eprintln!("Error: unable to find books.json in {data}");
@@ -86,4 +107,29 @@ fn main() {
         }
     }
     println!("Done");
+}
+
+/// The path a `file:///` URL names, decoded as the converter's `URLDecoder` decodes it: `%XX`
+/// escapes, and `+` as a space. A Windows drive loses the slash before it.
+fn file_url_path(url: &str) -> String {
+    let rest = url.strip_prefix("file:///").expect("a file:/// URL");
+    let mut bytes = Vec::new();
+    let mut it = rest.bytes();
+    while let Some(b) = it.next() {
+        match b {
+            b'%' => {
+                let hex = [it.next().unwrap(), it.next().unwrap()];
+                let hex = std::str::from_utf8(&hex).unwrap();
+                bytes.push(u8::from_str_radix(hex, 16).unwrap());
+            }
+            b'+' => bytes.push(b' '),
+            _ => bytes.push(b),
+        }
+    }
+    let path = String::from_utf8(bytes).unwrap();
+    if cfg!(windows) {
+        path
+    } else {
+        format!("/{path}")
+    }
 }

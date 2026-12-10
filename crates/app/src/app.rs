@@ -1467,6 +1467,7 @@ mod tests {
                 name: format!("Book {n}"),
                 year: "2024".into(),
                 group: Group::Supplements,
+                homebrew: None,
             })
             .collect()
     }
@@ -2918,6 +2919,7 @@ mod tests {
             name: name.into(),
             year: "2014".into(),
             group,
+            homebrew: None,
         };
         DataState::Ready {
             books: vec![
@@ -2987,6 +2989,48 @@ mod tests {
                 .sources
                 .adventure,
             ["CoS"]
+        );
+    }
+
+    #[test]
+    fn homebrew_titles_show_tagged_in_their_group_and_go_with_their_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut harness, events) = harness_on_profile(dir.path(), 1280.0);
+        let brew = dir.path().join("brew.json");
+        let json = r#"{"book": [{"id": "MYSUP", "name": "My Supplement"}],
+            "adventure": [{"id": "MYADV", "name": "My Adventure"}]}"#;
+        std::fs::write(&brew, json).unwrap();
+        let mut profile = harness.state().engine.profiles().remove(0);
+        profile.config.sources.homebrew.push(brew);
+        harness.state().engine.send(Command::SaveProfile(profile));
+        game_data(&events, three_books());
+        harness.run();
+
+        harness.get_by_label("0 of 5 chosen");
+        harness.get_by_label("Supplements · 0 of 2");
+        harness.get_by_label("Adventures · 0 of 2");
+        // The Homebrew section's heading, and one tag for each homebrew title.
+        assert_eq!(harness.get_all_by_label("Homebrew").count(), 3);
+        harness.get_by_label("My Supplement").click_accesskit();
+        harness.run();
+        assert_eq!(
+            harness.state().engine.profiles()[0].homebrew_chosen,
+            ["MYSUP"]
+        );
+        harness.get_by_label("1 of 5 chosen");
+
+        harness.get_by_label("Remove brew.json").scroll_to_me();
+        harness.run();
+        harness.get_by_label("Remove brew.json").click();
+        harness.run();
+
+        assert!(harness.query_by_label("My Supplement").is_none());
+        assert_eq!(harness.get_all_by_label("Homebrew").count(), 1);
+        harness.get_by_label("0 of 3 chosen");
+        assert!(
+            harness.state().engine.profiles()[0]
+                .homebrew_chosen
+                .is_empty()
         );
     }
 
@@ -3067,6 +3111,7 @@ mod tests {
             name: name.into(),
             year: "2017".into(),
             group,
+            homebrew: None,
         };
         let data = DataState::Ready {
             books: vec![
@@ -3122,6 +3167,7 @@ mod tests {
                     name: format!("Book {i}"),
                     year: "2017".into(),
                     group: Group::Supplements,
+                    homebrew: None,
                 })
                 .collect();
             let data = DataState::Ready {
@@ -3229,6 +3275,7 @@ mod tests {
                 name: format!("Book {n}"),
                 year: "2024".into(),
                 group: Group::Supplements,
+                homebrew: None,
             })
             .collect();
         let ready = DataState::Ready {
@@ -3273,6 +3320,7 @@ mod tests {
                 name: format!("Book {n}"),
                 year: "2024".into(),
                 group: Group::Supplements,
+                homebrew: None,
             })
             .collect();
         let ready = DataState::Ready {
@@ -3323,6 +3371,7 @@ mod tests {
             name: format!("Book {n}"),
             year: "2024".into(),
             group,
+            homebrew: None,
         };
         let books = (1..=12)
             .map(|n| book(n, Group::CoreRules))
@@ -3409,6 +3458,7 @@ mod tests {
             name: format!("Book {n}"),
             year: "2024".into(),
             group,
+            homebrew: None,
         };
         let books = (1..=6)
             .map(|n| book(n, Group::CoreRules))

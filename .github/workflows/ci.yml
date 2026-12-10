@@ -4,10 +4,12 @@ on:
   push:
     branches: [master, development]
   pull_request:
-    # A pull request that changes only docs/ skips the check job. Pushes run it, bar a push to
+    # A pull request that changes only docs/ or root Markdown files (README.md, AGENTS.md...)
+    # skips the check job; '*.md' never matches a nested one. Pushes run it, bar a push to
     # master whose tree equals its merged pull request's head that already passed CI (decide).
     paths-ignore:
       - 'docs/**'
+      - '*.md'
 
 permissions:
   contents: read

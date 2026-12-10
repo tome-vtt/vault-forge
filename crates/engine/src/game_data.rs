@@ -1,7 +1,7 @@
 //! Game data: downloads, unpacks and updates the archive at an address, one shared copy per
 //! address in the data cache, and holds every rule about it. Each download runs on its own worker
 //! thread and reports through [`Event::GameData`].
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::io::BufWriter;
 use std::path::{Path, PathBuf};
@@ -184,6 +184,23 @@ impl GameData {
         find_data(&self.cache.folder(address), 2)
     }
 
+    /// The top of the address's book images copy, the folder the converter copies pictures from:
+    /// inside the archive's one top folder, when it has one as a repository's archive does. `None`
+    /// until one is downloaded.
+    pub(crate) fn images_folder(&self, address: &str) -> Option<PathBuf> {
+        self.cache.read(address)?;
+        let folder = self.cache.folder(address);
+        // Files are left out: the cache keeps its own record of the download beside the entries.
+        // ponytail: an archive whose only entry is one picture folder, with no top folder, is read
+        // as having a top folder; look for the pictures' own folders if such archives turn up.
+        let entries = fs::read_dir(&folder).ok()?.flatten().map(|e| e.path());
+        let mut folders = entries.filter(|p| p.is_dir());
+        match (folders.next(), folders.next()) {
+            (Some(top), None) => Some(top),
+            _ => Some(folder),
+        }
+    }
+
     /// Removes the address's copy, once no profile uses the address any more.
     pub(crate) fn release(&self, address: &str) -> Result<(), String> {
         // Held while removing, so a running download cannot put its copy back afterwards.
@@ -352,11 +369,149 @@ fn read_books(unpacked: &Path) -> Option<Vec<Book>> {
         .ok()
         .and_then(|text| serde_json::from_str::<AdventuresList>(&text).ok())
         .map_or_else(Vec::new, |list| list.adventure);
+    Some(to_books(books.book, adventures, None))
+}
+
+/// The books and adventures a homebrew file holds, in its `book` and `adventure` lists, by group
+/// as [`read_books`] gives them; none when it has neither, or cannot be read.
+pub(crate) fn homebrew_books(file: &Path) -> Vec<Book> {
+    #[derive(Deserialize)]
+    struct Brew {
+        #[serde(default)]
+        book: Vec<serde_json::Value>,
+        #[serde(default)]
+        adventure: Vec<serde_json::Value>,
+    }
+    let brew = fs::read_to_string(file)
+        .ok()
+        .and_then(|text| serde_json::from_str::<Brew>(&text).ok());
+    brew.map_or_else(Vec::new, |b| to_books(b.book, b.adventure, Some(file)))
+}
+
+/// The converter's picture fallbacks for the homebrew files: each internal picture a file links
+/// (`wowaz/wowaz-dracthyr.webp`), mapped to the one file of that name in the homebrew file's
+/// folder or below, as a `file:` URL. A picture two or more files there share gets a warning line
+/// naming it instead, and one no file there shares is left out. The `vault` below the homebrew
+/// folder, and the vault folders the conversion `replaced` even when the vault is the homebrew
+/// folder, are never looked in: a picture an earlier run copied there would count as a second file.
+pub(crate) fn homebrew_pictures(
+    files: &[PathBuf],
+    vault: &Path,
+    replaced: &[String],
+) -> (BTreeMap<String, String>, Vec<String>) {
+    let vault = std::path::absolute(vault).unwrap_or_else(|_| vault.to_path_buf());
+    // ponytail: compared as written, so a replaced folder named in other letter case on a disk
+    // that ignores case is still looked in; compare as `conversion::replaced` does if that turns up.
+    let mut skip: Vec<PathBuf> = replaced.iter().map(|f| vault.join(f)).collect();
+    skip.push(vault);
+    let mut found: BTreeMap<String, BTreeSet<PathBuf>> = BTreeMap::new();
+    for file in files {
+        let json = fs::read_to_string(file)
+            .ok()
+            .and_then(|text| serde_json::from_str(&text).ok());
+        let mut links = BTreeSet::new();
+        internal_pictures(&json.unwrap_or_default(), &mut links);
+        let folder = std::path::absolute(file).ok();
+        let Some(folder) = folder.as_deref().and_then(Path::parent) else {
+            continue;
+        };
+        if links.is_empty() {
+            continue;
+        }
+        let mut by_name = HashMap::new();
+        // ponytail: walks the whole folder per conversion; a homebrew file kept at a drive's top
+        // would walk the drive, so bound the depth if such setups turn up.
+        files_below(folder, &skip, &mut by_name);
+        for link in links {
+            let name = link.rsplit('/').next().unwrap_or(&link);
+            if let Some(paths) = by_name.get(std::ffi::OsStr::new(name)) {
+                found.entry(link).or_default().extend(paths.iter().cloned());
+            }
+        }
+    }
+    let mut fallbacks = BTreeMap::new();
+    let mut warnings = Vec::new();
+    for (link, paths) in found {
+        match paths.first().filter(|_| paths.len() == 1) {
+            Some(path) => {
+                fallbacks.insert(link, file_url(path));
+            }
+            None => warnings.push(format!(
+                "Warning: {} files beside the homebrew are named like its picture {link}, so none \
+                 of them is used",
+                paths.len()
+            )),
+        }
+    }
+    (fallbacks, warnings)
+}
+
+/// Every internal picture path in the JSON: the `path` of each `{"type": "internal"}` link.
+fn internal_pictures(json: &serde_json::Value, into: &mut BTreeSet<String>) {
+    match json {
+        serde_json::Value::Object(map) => {
+            if map.get("type").and_then(|t| t.as_str()) == Some("internal")
+                && let Some(path) = map.get("path").and_then(|p| p.as_str())
+            {
+                into.insert(path.to_owned());
+            }
+            map.values().for_each(|v| internal_pictures(v, into));
+        }
+        serde_json::Value::Array(list) => list.iter().for_each(|v| internal_pictures(v, into)),
+        _ => {}
+    }
+}
+
+/// Every file in the folder and its subfolders but those in `skip`, by file name; links to folders
+/// are not followed.
+fn files_below(
+    folder: &Path,
+    skip: &[PathBuf],
+    into: &mut HashMap<std::ffi::OsString, Vec<PathBuf>>,
+) {
+    for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
+        match entry.file_type() {
+            Ok(t) if t.is_dir() && !skip.contains(&entry.path()) => {
+                files_below(&entry.path(), skip, into)
+            }
+            Ok(t) if t.is_file() => into
+                .entry(entry.file_name())
+                .or_default()
+                .push(entry.path()),
+            _ => {}
+        }
+    }
+}
+
+/// The `file:` URL of an absolute path, as the converter reads one: it decodes `%XX` escapes and
+/// would read a bare `+` as a space, so every byte outside letters, digits and `-._~/:` is escaped.
+fn file_url(path: &Path) -> String {
+    let path = path.to_string_lossy().replace('\\', "/");
+    // `/home/a` becomes `file:///home/a`, `C:/a` becomes `file:///C:/a`.
+    let mut url = String::from("file:///");
+    for b in path.strip_prefix('/').unwrap_or(&path).bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' | b'/' | b':' => {
+                url.push(b as char)
+            }
+            _ => url.push_str(&format!("%{b:02X}")),
+        }
+    }
+    url
+}
+
+/// A books list and an adventures list as books, core rules first, then supplements, then
+/// adventures, each in the lists' own order; `homebrew` is the file they come from, if one.
+fn to_books(
+    books: Vec<serde_json::Value>,
+    adventures: Vec<serde_json::Value>,
+    homebrew: Option<&Path>,
+) -> Vec<Book> {
     let group = |e: &Entry| match e.group.as_str() {
         "core" => Group::CoreRules,
         _ => Group::Supplements,
     };
-    let books = entries(books.book).map(|e| (group(&e), e));
+    let books = entries(books).map(|e| (group(&e), e));
     let adventures = entries(adventures).map(|e| (Group::Adventures, e));
     let mut all: Vec<Book> = books
         .chain(adventures)
@@ -365,10 +520,11 @@ fn read_books(unpacked: &Path) -> Option<Vec<Book>> {
             name: e.name,
             year: e.published.chars().take(4).collect(),
             group,
+            homebrew: homebrew.map(Path::to_path_buf),
         })
         .collect();
     all.sort_by_key(|b| b.group);
-    Some(all)
+    all
 }
 
 /// The `data` folder holding `books.json`, at the top or inside a folder or two (an archive of a

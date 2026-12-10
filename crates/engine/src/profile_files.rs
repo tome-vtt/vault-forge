@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use serde_yaml_ng::Value;
 
-use crate::{ConverterConfig, LastRun, Profile};
+use crate::{ConverterConfig, Images, LastRun, Profile};
 
 pub(crate) struct ProfileFiles {
     dir: PathBuf,
@@ -142,14 +142,17 @@ impl ProfileFiles {
         }
     }
 
-    /// Sets only the `template` key of the profile's config file as it is on disk, so hand edits
-    /// to the rest are kept, and adds a missing `tagPrefix`; returns the config it now holds. The
-    /// file is rewritten only when one of those changes; a missing one is written from `fallback`.
-    pub(crate) fn save_templates(
+    /// Sets only the `template` key and `images.internalRoot` of the profile's config file as it is
+    /// on disk, so hand edits to the rest are kept, turning `images.copyInternal` on with a picture
+    /// folder, since the converter copies from it only then. Adds a missing `tagPrefix`; returns
+    /// the config it now holds. The file is rewritten only when one of those changes; a missing one
+    /// is written from `fallback`.
+    pub(crate) fn save_refreshed(
         &self,
         id: &str,
         fallback: &ConverterConfig,
         templates: &BTreeMap<String, PathBuf>,
+        internal_root: Option<PathBuf>,
     ) -> io::Result<ConverterConfig> {
         let path = self.config_path(id);
         let (mut file, missing) = self.read_config(id, fallback)?;
@@ -160,8 +163,29 @@ impl ProfileFiles {
             .ok_or_else(|| io::Error::other("the file is not a converter config"))?;
         // A file saved before the app wrote `tagPrefix` gains it, as its parsed config already has.
         let no_prefix = !map.contains_key("tagPrefix");
-        if !missing && !no_prefix && config.template == *templates {
+        let images = Images {
+            copy_internal: config.images.copy_internal || internal_root.is_some(),
+            internal_root,
+            ..config.images.clone()
+        };
+        if !missing && !no_prefix && config.template == *templates && config.images == images {
             return Ok(config);
+        }
+        if config.images != images {
+            // A converter config whose `images` is not a mapping is refused, as `save` refuses one.
+            let file_images = map
+                .entry("images".into())
+                .or_insert_with(|| Value::Mapping(Default::default()))
+                .as_mapping_mut()
+                .ok_or_else(|| io::Error::other("the file's images setting is not a mapping"))?;
+            file_images.insert("copyInternal".into(), images.copy_internal.into());
+            match &images.internal_root {
+                Some(root) => {
+                    let root = serde_yaml_ng::to_value(root).map_err(io::Error::other)?;
+                    file_images.insert("internalRoot".into(), root)
+                }
+                None => file_images.remove("internalRoot"),
+            };
         }
         if no_prefix {
             map.insert("tagPrefix".into(), config.tag_prefix.clone().into());
@@ -179,8 +203,42 @@ impl ProfileFiles {
         write_atomic(&path, &text)?;
         Ok(ConverterConfig {
             template: templates.clone(),
+            images,
             ..config
         })
+    }
+
+    /// Writes the profile's config file as it is on disk to `to`, with `homebrew` as its homebrew
+    /// files and `pictures` added to its `images.fallbackPaths`; the profile's own file is left as
+    /// it is.
+    pub(crate) fn write_with_homebrew(
+        &self,
+        id: &str,
+        fallback: &ConverterConfig,
+        homebrew: &[PathBuf],
+        pictures: &BTreeMap<String, String>,
+        to: &Path,
+    ) -> io::Result<()> {
+        let (mut file, _) = self.read_config(id, fallback)?;
+        let sources = BTreeMap::from([("sources", BTreeMap::from([("homebrew", homebrew)]))]);
+        merge(
+            &mut file,
+            serde_yaml_ng::to_value(sources).map_err(io::Error::other)?,
+        );
+        if !pictures.is_empty() {
+            // Checked with the pinned converter 3.3.7: the key is the picture's path exactly as the
+            // homebrew JSON writes it (`wowaz/a.webp`, no `img/`), and the value must be a `file:`
+            // URL, since a plain path is read inside `internalRoot`. It copies a `file:` picture
+            // into the vault only with `copyExternal` on, which stays the user's switch.
+            let images =
+                BTreeMap::from([("images", BTreeMap::from([("fallbackPaths", pictures)]))]);
+            merge(
+                &mut file,
+                serde_yaml_ng::to_value(images).map_err(io::Error::other)?,
+            );
+        }
+        let text = serde_yaml_ng::to_string(&file).map_err(io::Error::other)?;
+        std::fs::write(to, text)
     }
 
     /// Removes its files; one already missing is fine.
