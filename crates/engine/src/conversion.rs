@@ -70,10 +70,9 @@ impl Conversion {
         let vault_found = p.vault.is_dir();
         if !vault_found {
             // Gone since it was last checked, as on a drive unplugged after the profile opened.
-            let (id, vault) = (p.id.clone(), p.vault.clone());
             let _ = self.events.send(Event::VaultChecked {
-                id,
-                vault,
+                id: p.id.clone(),
+                vault: p.vault.clone(),
                 found: false,
             });
         }
