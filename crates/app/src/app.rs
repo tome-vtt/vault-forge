@@ -1431,7 +1431,11 @@ mod tests {
     }
 
     /// Passes the Engine's events `heard` on to the app's `events`, up to the one wanted.
-    fn forward(heard: &Receiver<Event>, events: &Sender<Event>, wanted: fn(&Event) -> bool) {
+    fn forward(
+        heard: &Receiver<Event>,
+        events: &Sender<Event>,
+        mut wanted: impl FnMut(&Event) -> bool,
+    ) {
         loop {
             let event = heard.recv_timeout(Duration::from_secs(30)).unwrap();
             let done = wanted(&event);
@@ -1719,6 +1723,37 @@ mod tests {
         harness.get_by_label("Vault, to do");
         harness.get_by_label("Look again");
         harness.get_by_label("Choose vault");
+    }
+
+    #[test]
+    fn a_vault_gone_after_the_profile_opened_shows_missing_once_convert_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut harness, events, heard) = harness_on_overview_heard(dir.path(), 1280.0);
+        choose_a_book(&harness);
+        // Both opening checks report first, so neither overwrites the game data set below.
+        let (mut vault, mut data) = (false, false);
+        forward(&heard, &events, |e| {
+            vault |= matches!(e, Event::VaultChecked { .. });
+            data |= matches!(e, Event::GameDataCheckFailed { .. });
+            vault && data
+        });
+        game_data(&events, ready());
+        harness.run();
+        assert!(harness.query_by_label("Can't find it").is_none());
+
+        // The drive is unplugged; nothing has looked since the profile opened.
+        std::fs::remove_dir(dir.path().join("vault")).unwrap();
+        harness.get_by_label("Convert 1 book").click();
+        harness.run();
+        forward(&heard, &events, |e| {
+            matches!(e, Event::VaultChecked { found: false, .. })
+        });
+        harness.run();
+
+        harness.get_by_label("Can't find it");
+        harness.get_by_label("Look again");
+        harness.get_by_label("Choose vault");
+        assert!(convert_disabled(&harness));
     }
 
     #[test]

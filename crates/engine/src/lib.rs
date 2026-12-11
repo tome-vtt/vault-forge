@@ -409,7 +409,8 @@ pub enum Command {
     /// Stops every download the profile has running.
     CancelDownload(String),
     /// Converts the profile's chosen books into its vault, unless Convert is off for it (see
-    /// [`Profile::convert_blocker`]); a refusal is a `Failed` event with the reason.
+    /// [`Profile::convert_blocker`]); a refusal is a `Failed` event with the reason, after a
+    /// `VaultChecked` when the vault folder is gone.
     Convert(String),
     /// Stops the profile's conversion; its vault stays as it was.
     CancelConversion(String),

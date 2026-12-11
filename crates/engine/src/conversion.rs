@@ -68,6 +68,14 @@ impl Conversion {
         // On this thread, as the holding folder made next is: an unplugged network drive can
         // hold the Engine here until the system gives up on it.
         let vault_found = p.vault.is_dir();
+        if !vault_found {
+            // Gone since it was last checked, as on a drive unplugged after the profile opened.
+            let _ = self.events.send(Event::VaultChecked {
+                id: p.id.clone(),
+                vault: p.vault.clone(),
+                found: false,
+            });
+        }
         if let Some(reason) = p.blocker(data.is_some(), downloading, vault_found, converting) {
             return Err(reason.into());
         }

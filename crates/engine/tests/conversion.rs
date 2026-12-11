@@ -1326,6 +1326,28 @@ fn a_missing_vault_folder_is_reported_and_holds_convert_until_it_is_back() {
 }
 
 #[test]
+fn a_convert_refused_for_a_vault_gone_since_the_profile_opened_reports_it_missing() {
+    let address = serve_game_data();
+    let setup = setup(&address);
+    let id = setup.engine.profiles()[0].id.clone();
+    // Unplugged after the profile opened: nothing has looked since.
+    std::fs::remove_dir(&setup.vault).unwrap();
+
+    setup.engine.send(Command::Convert(id.clone()));
+
+    let events: Vec<Event> = setup.events.try_iter().collect();
+    let missing = events.iter().any(|e| {
+        matches!(e, Event::VaultChecked { id: i, vault, found: false }
+            if *i == id && *vault == setup.vault)
+    });
+    assert!(missing, "{events:?}");
+    let refused = events
+        .iter()
+        .any(|e| matches!(e, Event::Failed(m) if m == "Find the vault folder first."));
+    assert!(refused, "{events:?}");
+}
+
+#[test]
 fn choosing_another_vault_folder_makes_it_and_reports_it_is_there() {
     let address = serve_game_data();
     let setup = setup(&address);
