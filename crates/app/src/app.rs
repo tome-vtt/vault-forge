@@ -1499,8 +1499,13 @@ mod tests {
 
     /// Chooses the first of `five_books` and saves the profile, as ticking it would.
     fn choose_a_book(harness: &Harness<'_, App>) {
+        choose_books(harness, &["B1"]);
+    }
+
+    /// Chooses these of `five_books` and saves the profile.
+    fn choose_books(harness: &Harness<'_, App>, codes: &[&str]) {
         let mut profile = harness.state().engine.profiles().remove(0);
-        profile.config.sources.book = vec!["B1".into()];
+        profile.config.sources.book = codes.iter().map(|c| c.to_string()).collect();
         harness.state().engine.send(Command::SaveProfile(profile));
     }
 
@@ -1745,18 +1750,14 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (mut harness, events) = harness_on_overview(dir.path(), 1280.0);
         game_data(&events, ready());
-        let choose = |harness: &mut Harness<'_, App>, codes: &[&str]| {
-            let mut profile = harness.state().engine.profiles().remove(0);
-            profile.config.sources.book = codes.iter().map(|c| c.to_string()).collect();
-            harness.state().engine.send(Command::SaveProfile(profile));
-            harness.run();
-        };
 
-        choose(&mut harness, &["B1", "B2", "B3"]);
+        choose_books(&harness, &["B1", "B2", "B3"]);
+        harness.run();
         harness.get_by_label("3 books chosen");
         harness.get_by_label("Book 1 (2024), Book 2 (2024), Book 3 (2024)");
 
-        choose(&mut harness, &["B1", "B2", "B3", "B4"]);
+        choose_books(&harness, &["B1", "B2", "B3", "B4"]);
+        harness.run();
         harness.get_by_label("4 books chosen");
         harness.get_by_label("Book 1 (2024), Book 2 (2024), Book 3 (2024), and 1 more");
     }
