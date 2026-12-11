@@ -1633,6 +1633,10 @@ mod tests {
             })
             .unwrap();
         why(&mut harness, "Find the vault folder first.");
+
+        // With the game data wrong as well, the vault is still named first.
+        game_data(&events, DataState::NotGameData);
+        why(&mut harness, "Find the vault folder first.");
     }
 
     #[test]
@@ -1728,6 +1732,57 @@ mod tests {
         );
         harness.get_by_label("Try again");
         assert!(!convert_disabled(&harness));
+
+        // A good check afterwards clears the warning.
+        game_data(&events, ready());
+        harness.run();
+        assert!(harness.query_by_label("Couldn't check").is_none());
+        harness.get_by_label("Up to date");
+    }
+
+    #[test]
+    fn the_overview_names_three_chosen_books_and_counts_the_rest() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut harness, events) = harness_on_overview(dir.path(), 1280.0);
+        game_data(&events, ready());
+        let choose = |harness: &mut Harness<'_, App>, codes: &[&str]| {
+            let mut profile = harness.state().engine.profiles().remove(0);
+            profile.config.sources.book = codes.iter().map(|c| c.to_string()).collect();
+            harness.state().engine.send(Command::SaveProfile(profile));
+            harness.run();
+        };
+
+        choose(&mut harness, &["B1", "B2", "B3"]);
+        harness.get_by_label("3 books chosen");
+        harness.get_by_label("Book 1 (2024), Book 2 (2024), Book 3 (2024)");
+
+        choose(&mut harness, &["B1", "B2", "B3", "B4"]);
+        harness.get_by_label("4 books chosen");
+        harness.get_by_label("Book 1 (2024), Book 2 (2024), Book 3 (2024), and 1 more");
+    }
+
+    #[test]
+    fn the_overview_shows_a_download_under_way_and_a_wrong_download() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut harness, events) = harness_on_overview(dir.path(), 1280.0);
+        let downloading = DataState::Downloading {
+            bytes: 148_000_000,
+            elapsed: Duration::from_secs(81),
+        };
+        game_data(&events, downloading);
+        // The animated progress bar repaints every frame, so the screen never settles.
+        harness.run_steps(2);
+        harness.get_by_label("Downloading");
+        harness.get_by_label("148 MB so far, 1 m 21 s");
+        harness.get_by_label("Cancel");
+
+        game_data(&events, DataState::NotGameData);
+        harness.run();
+        harness.get_by_label("Not game data");
+        harness.get_by_label("That download isn't 5eTools data.");
+        harness.get_by_label("Fix address").click();
+        harness.run();
+        assert!(tab_chosen(&harness, "Settings"));
     }
 
     #[test]
