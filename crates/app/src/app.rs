@@ -1722,6 +1722,32 @@ mod tests {
     }
 
     #[test]
+    fn a_vault_gone_after_the_profile_opened_shows_missing_once_convert_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut harness, events, heard) = harness_on_overview_heard(dir.path(), 1280.0);
+        choose_a_book(&harness);
+        game_data(&events, ready());
+        harness.run();
+        forward(&heard, &events, |e| matches!(e, Event::VaultChecked { .. }));
+        harness.run();
+        assert!(harness.query_by_label("Can't find it").is_none());
+
+        // The drive is unplugged; nothing has looked since the profile opened.
+        std::fs::remove_dir(dir.path().join("vault")).unwrap();
+        harness.get_by_label("Convert 1 book").click();
+        harness.run();
+        forward(&heard, &events, |e| {
+            matches!(e, Event::VaultChecked { found: false, .. })
+        });
+        harness.run();
+
+        harness.get_by_label("Can't find it");
+        harness.get_by_label("Look again");
+        harness.get_by_label("Choose vault");
+        assert!(convert_disabled(&harness));
+    }
+
+    #[test]
     fn a_game_data_check_that_failed_says_the_data_still_works_and_convert_stays_usable() {
         let dir = tempfile::tempdir().unwrap();
         let (mut harness, events) = harness_on_overview(dir.path(), 1280.0);
