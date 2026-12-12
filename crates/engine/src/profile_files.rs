@@ -208,37 +208,10 @@ impl ProfileFiles {
         })
     }
 
-    /// Writes the profile's config file as it is on disk to `to`, with `homebrew` as its homebrew
-    /// files and `pictures` added to its `images.fallbackPaths`; the profile's own file is left as
-    /// it is.
-    pub(crate) fn write_with_homebrew(
-        &self,
-        id: &str,
-        fallback: &ConverterConfig,
-        homebrew: &[PathBuf],
-        pictures: &BTreeMap<String, String>,
-        to: &Path,
-    ) -> io::Result<()> {
-        let (mut file, _) = self.read_config(id, fallback)?;
-        let sources = BTreeMap::from([("sources", BTreeMap::from([("homebrew", homebrew)]))]);
-        merge(
-            &mut file,
-            serde_yaml_ng::to_value(sources).map_err(io::Error::other)?,
-        );
-        if !pictures.is_empty() {
-            // Checked with the pinned converter 3.3.7: the key is the picture's path exactly as the
-            // homebrew JSON writes it (`wowaz/a.webp`, no `img/`), and the value must be a `file:`
-            // URL, since a plain path is read inside `internalRoot`. It copies a `file:` picture
-            // into the vault only with `copyExternal` on, which stays the user's switch.
-            let images =
-                BTreeMap::from([("images", BTreeMap::from([("fallbackPaths", pictures)]))]);
-            merge(
-                &mut file,
-                serde_yaml_ng::to_value(images).map_err(io::Error::other)?,
-            );
-        }
-        let text = serde_yaml_ng::to_string(&file).map_err(io::Error::other)?;
-        std::fs::write(to, text)
+    /// The profile's converter config file as it is on disk, for [`write_with_homebrew`]; a missing
+    /// file reads as `fallback`.
+    pub(crate) fn config_file(&self, id: &str, fallback: &ConverterConfig) -> io::Result<Value> {
+        self.read_config(id, fallback).map(|(file, _)| file)
     }
 
     /// Removes its files; one already missing is fine.
@@ -258,6 +231,35 @@ impl ProfileFiles {
         }
         Ok(())
     }
+}
+
+/// Writes a profile's config `file` (see [`ProfileFiles::config_file`]) to `to`, with `homebrew` as
+/// its homebrew files and `pictures` added to its `images.fallbackPaths`; the profile's own file is
+/// left as it is.
+pub(crate) fn write_with_homebrew(
+    mut file: Value,
+    homebrew: &[PathBuf],
+    pictures: &BTreeMap<String, String>,
+    to: &Path,
+) -> io::Result<()> {
+    let sources = BTreeMap::from([("sources", BTreeMap::from([("homebrew", homebrew)]))]);
+    merge(
+        &mut file,
+        serde_yaml_ng::to_value(sources).map_err(io::Error::other)?,
+    );
+    if !pictures.is_empty() {
+        // Checked with the pinned converter 3.3.7: the key is the picture's path exactly as the
+        // homebrew JSON writes it (`wowaz/a.webp`, no `img/`), and the value must be a `file:`
+        // URL, since a plain path is read inside `internalRoot`. It copies a `file:` picture
+        // into the vault only with `copyExternal` on, which stays the user's switch.
+        let images = BTreeMap::from([("images", BTreeMap::from([("fallbackPaths", pictures)]))]);
+        merge(
+            &mut file,
+            serde_yaml_ng::to_value(images).map_err(io::Error::other)?,
+        );
+    }
+    let text = serde_yaml_ng::to_string(&file).map_err(io::Error::other)?;
+    std::fs::write(to, text)
 }
 
 /// Writes `app` over `file`, key by key inside mappings, so keys only `file` has are kept.

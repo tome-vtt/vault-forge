@@ -1664,3 +1664,98 @@ fn two_pictures_sharing_a_name_are_both_left_out_with_a_warning_naming_it() {
         .filter(|w| w.text.contains("wowaz/a.webp"));
     assert_eq!(named.count(), 1, "{:?}", run.warnings);
 }
+
+/// A homebrew file that cannot be read until the test writes into it stands in for a picture
+/// search through a large folder: Convert returns while it runs, and a cancel meanwhile stops the
+/// conversion before the converter starts, leaving the vault as it was.
+#[cfg(unix)]
+#[test]
+fn convert_returns_while_the_homebrew_picture_search_runs_and_a_cancel_stops_it() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let address = serve_game_data();
+    let setup = setup(&address);
+    fill(&setup.vault);
+    let before = files(&setup.vault);
+    let brew = brew_with_pictures(&setup, &["wowaz/a.webp"]);
+    let id = with_homebrew(&setup, &[&brew], &[]);
+    // A named pipe: each read of it waits until something writes into it.
+    std::fs::remove_file(&brew).unwrap();
+    let made = std::process::Command::new("mkfifo")
+        .arg(&brew)
+        .status()
+        .unwrap();
+    assert!(made.success());
+
+    let engine = std::sync::Arc::new(setup.engine);
+    let (returned, sent) = std::sync::mpsc::channel();
+    let (sender, convert_id) = (engine.clone(), id.clone());
+    std::thread::spawn(move || {
+        sender.send(Command::Convert(convert_id));
+        let _ = returned.send(());
+    });
+    sent.recv_timeout(Duration::from_secs(30))
+        .expect("Convert waited for the homebrew file to be read");
+    wait(&setup.events, |e| matches!(e, Event::ConversionStarted(_)));
+    engine.send(Command::CancelConversion(id.clone()));
+    // Now let every read of the homebrew file through, until the conversion has ended.
+    let done = std::sync::Arc::new(AtomicBool::new(false));
+    let (writing, pipe) = (done.clone(), brew.clone());
+    let writer = std::thread::spawn(move || {
+        while !writing.load(Ordering::SeqCst) {
+            std::fs::write(&pipe, b"{}").unwrap();
+        }
+    });
+    let ended = wait(&setup.events, |e| {
+        matches!(e, Event::ConversionEnded { .. })
+    });
+    done.store(true, Ordering::SeqCst);
+    // Opened both ways it never waits, and frees the writer waiting for a reader.
+    let freed = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&brew)
+        .unwrap();
+    writer.join().unwrap();
+    drop(freed);
+
+    let Event::ConversionEnded {
+        converted, message, ..
+    } = ended
+    else {
+        unreachable!()
+    };
+    assert!(!converted);
+    assert_eq!(
+        message,
+        "Conversion cancelled, so your vault was not changed."
+    );
+    assert_eq!(files(&setup.vault), before);
+}
+
+#[test]
+fn the_warning_for_a_picture_two_files_share_leads_the_log_beside_the_pictures_found() {
+    let address = serve_game_data();
+    let setup = setup(&address);
+    let brew = brew_with_pictures(&setup, &["wowaz/a.webp", "wowaz/b.webp"]);
+    let a = picture(&setup, "art/a.webp");
+    picture(&setup, "old/b.webp");
+    picture(&setup, "new/b.webp");
+    let id = with_homebrew(&setup, &[&brew], &[]);
+
+    let (lines, converted, message) = convert(&setup, &id);
+
+    assert!(converted, "{message}");
+    let given: Vec<(String, PathBuf)> = fallbacks(&lines)
+        .into_iter()
+        .map(|(k, p)| (k, std::fs::canonicalize(p).unwrap()))
+        .collect();
+    assert_eq!(
+        given,
+        [(
+            "wowaz/a.webp".to_owned(),
+            std::fs::canonicalize(&a).unwrap()
+        )]
+    );
+    assert!(lines[0].contains("wowaz/b.webp"), "{lines:?}");
+    assert_eq!(setup.engine.last_run(&id).unwrap().homebrew, 1);
+}

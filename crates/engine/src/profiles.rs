@@ -292,25 +292,13 @@ impl Profiles {
         Ok(())
     }
 
-    /// Writes what a conversion hands the converter to `to`: the profile's file as it is on disk,
-    /// with only the homebrew files the conversion reads (see [`Profile::homebrew_to_convert`]) and
-    /// the pictures found beside them (see [`game_data::homebrew_pictures`]). Returns how many
-    /// homebrew files those are, and a warning line for each picture found more than once.
-    /// `replaced` is the vault folders the conversion replaces, never looked in for pictures.
-    pub(crate) fn write_conversion_config(
-        &self,
-        id: &str,
-        to: &Path,
-        replaced: &[String],
-    ) -> Result<(usize, Vec<String>), String> {
+    /// The profile's file as it is on disk, which a conversion hands the converter once it adds
+    /// the homebrew files and their pictures (see [`crate::profile_files::write_with_homebrew`]).
+    pub(crate) fn conversion_config(&self, id: &str) -> Result<serde_yaml_ng::Value, String> {
         let profile = self.get(id)?;
-        let homebrew = profile.homebrew_to_convert();
-        let (pictures, warnings) =
-            game_data::homebrew_pictures(&homebrew, &profile.vault, replaced);
         self.files
-            .write_with_homebrew(id, &profile.config, &homebrew, &pictures, to)
-            .map_err(|e| format!("Could not write the converter's settings: {e}"))?;
-        Ok((homebrew.len(), warnings))
+            .config_file(id, &profile.config)
+            .map_err(|e| format!("Could not write the converter's settings: {e}"))
     }
 
     pub(crate) fn delete(&mut self, id: &str) -> Result<(), String> {
