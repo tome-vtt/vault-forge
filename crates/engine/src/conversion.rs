@@ -26,7 +26,8 @@ pub(crate) struct Conversion {
 struct Running {
     id: String,
     cancelled: bool,
-    /// Taken by the worker once the converter's output ends.
+    /// Set by the worker once the homebrew pictures are found and the converter starts, and taken
+    /// by it once the converter's output ends.
     child: Option<Child>,
 }
 
@@ -128,7 +129,7 @@ impl Conversion {
             let config = holding.join(CONVERSION_CONFIG);
             // Under the lock, so a cancel during the search stops the converter before it starts.
             let lines = match running.lock().unwrap().as_mut().filter(|r| !r.cancelled) {
-                None => Ok(None),
+                None => Err(CANCELLED.to_owned()),
                 Some(run) => {
                     profile_files::write_with_homebrew(file, &homebrew, &pictures, &config)
                         .map_err(|e| format!("Could not write the converter's settings: {e}"))
@@ -138,19 +139,19 @@ impl Conversion {
                         })
                         .map(|(child, lines)| {
                             run.child = Some(child);
-                            Some(lines)
+                            lines
                         })
                 }
             };
+            // A converter that never started leaves no last run, as a cancel does.
             let lines = match lines {
                 Ok(lines) => lines,
                 Err(message) => {
                     let _ = holding_folder::discard(&holding);
                     *running.lock().unwrap() = None;
-                    let converted = false;
                     let _ = events.send(Event::ConversionEnded {
                         id,
-                        converted,
+                        converted: false,
                         message,
                     });
                     return;
@@ -176,14 +177,9 @@ impl Conversion {
                     }
                 }
             });
-            let vault = profile.vault.clone();
-            let homebrew = homebrew.len();
             let mut log = Vec::new();
             // The Engine's own warnings lead the log, so the run lists them with the converter's.
-            for line in picture_warnings
-                .into_iter()
-                .chain(lines.into_iter().flatten())
-            {
+            for line in picture_warnings.into_iter().chain(lines) {
                 log.push(line.clone());
                 let id = id.clone();
                 let _ = events.send(Event::ConversionLog { id, line });
@@ -203,7 +199,7 @@ impl Conversion {
                 .unwrap()
                 .as_ref()
                 .is_some_and(|r| r.cancelled);
-            let swap = || holding_folder::swap(&holding, &vault, &folders);
+            let swap = || holding_folder::swap(&holding, &profile.vault, &folders);
             let (converted, mut message, fix, keep) = ended(code, cancelled, &holding, swap);
             if !keep {
                 let _ = holding_folder::discard(&holding);
@@ -218,7 +214,7 @@ impl Conversion {
                     message: message.clone(),
                     fix,
                     books,
-                    homebrew,
+                    homebrew: homebrew.len(),
                     folders: notes,
                     warnings: last_run::warnings(&log),
                     log,

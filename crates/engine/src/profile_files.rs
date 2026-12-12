@@ -128,7 +128,11 @@ impl ProfileFiles {
     }
 
     /// The config file on disk, or `fallback` and `true` when it is missing.
-    fn read_config(&self, id: &str, fallback: &ConverterConfig) -> io::Result<(Value, bool)> {
+    pub(crate) fn read_config(
+        &self,
+        id: &str,
+        fallback: &ConverterConfig,
+    ) -> io::Result<(Value, bool)> {
         match std::fs::read_to_string(self.config_path(id)) {
             Ok(text) => Ok((
                 serde_yaml_ng::from_str(&text).map_err(io::Error::other)?,
@@ -208,12 +212,6 @@ impl ProfileFiles {
         })
     }
 
-    /// The profile's converter config file as it is on disk, for [`write_with_homebrew`]; a missing
-    /// file reads as `fallback`.
-    pub(crate) fn config_file(&self, id: &str, fallback: &ConverterConfig) -> io::Result<Value> {
-        self.read_config(id, fallback).map(|(file, _)| file)
-    }
-
     /// Removes its files; one already missing is fine.
     pub(crate) fn delete(&self, id: &str) -> io::Result<()> {
         // The record first, so one left behind never attaches to a new profile taking the id.
@@ -233,7 +231,7 @@ impl ProfileFiles {
     }
 }
 
-/// Writes a profile's config `file` (see [`ProfileFiles::config_file`]) to `to`, with `homebrew` as
+/// Writes a profile's config `file` (see [`ProfileFiles::read_config`]) to `to`, with `homebrew` as
 /// its homebrew files and `pictures` added to its `images.fallbackPaths`; the profile's own file is
 /// left as it is.
 pub(crate) fn write_with_homebrew(

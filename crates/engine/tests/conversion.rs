@@ -1702,12 +1702,22 @@ fn convert_returns_while_the_homebrew_picture_search_runs_and_a_cancel_stops_it(
     let (writing, pipe) = (done.clone(), brew.clone());
     let writer = std::thread::spawn(move || {
         while !writing.load(Ordering::SeqCst) {
-            std::fs::write(&pipe, b"{}").unwrap();
+            // A reader closing as this opens it breaks the pipe; the next read gets the next write.
+            let _ = std::fs::write(&pipe, b"{}");
         }
     });
-    let ended = wait(&setup.events, |e| {
-        matches!(e, Event::ConversionEnded { .. })
-    });
+    let mut lines = Vec::new();
+    let ended = loop {
+        match wait(&setup.events, |e| {
+            matches!(
+                e,
+                Event::ConversionLog { .. } | Event::ConversionEnded { .. }
+            )
+        }) {
+            Event::ConversionLog { line, .. } => lines.push(line),
+            ended => break ended,
+        }
+    };
     done.store(true, Ordering::SeqCst);
     // Opened both ways it never waits, and frees the writer waiting for a reader.
     let freed = std::fs::OpenOptions::new()
@@ -1729,7 +1739,33 @@ fn convert_returns_while_the_homebrew_picture_search_runs_and_a_cancel_stops_it(
         message,
         "Conversion cancelled, so your vault was not changed."
     );
+    // The converter never started, so it printed nothing.
+    assert_eq!(lines, Vec::<String>::new());
     assert_eq!(files(&setup.vault), before);
+}
+
+/// A converter that cannot start ends the conversion it was started for, leaving the vault as it
+/// was, and the next Convert is not refused as one already running.
+#[test]
+fn a_converter_that_cannot_start_ends_the_conversion_and_leaves_the_vault_as_it_was() {
+    let address = serve_game_data();
+    let missing = tempfile::tempdir().unwrap().path().join("no-converter");
+    let setup = setup_with(&address, missing);
+    fill(&setup.vault);
+    let before = files(&setup.vault);
+    let id = setup.engine.profiles()[0].id.clone();
+
+    for _ in 0..2 {
+        let (lines, converted, message) = convert(&setup, &id);
+
+        assert!(!converted);
+        assert!(
+            message.starts_with("Could not start the converter"),
+            "{message}"
+        );
+        assert_eq!(lines, Vec::<String>::new());
+        assert_eq!(files(&setup.vault), before);
+    }
 }
 
 #[test]

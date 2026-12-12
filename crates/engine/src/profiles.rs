@@ -297,7 +297,8 @@ impl Profiles {
     pub(crate) fn conversion_config(&self, id: &str) -> Result<serde_yaml_ng::Value, String> {
         let profile = self.get(id)?;
         self.files
-            .config_file(id, &profile.config)
+            .read_config(id, &profile.config)
+            .map(|(file, _)| file)
             .map_err(|e| format!("Could not write the converter's settings: {e}"))
     }
 
