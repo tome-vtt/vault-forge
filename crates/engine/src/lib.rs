@@ -471,7 +471,8 @@ pub enum Event {
     },
     /// The profile's conversion ended. `converted` only when the notes replaced the vault's
     /// converted notes; otherwise the vault is as it was. `message` says so in one sentence.
-    /// Unless it was cancelled, its [`LastRun`] is saved before this is sent.
+    /// Unless it was cancelled or the converter never started, its [`LastRun`] is saved before
+    /// this is sent.
     ConversionEnded {
         id: String,
         converted: bool,

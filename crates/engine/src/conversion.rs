@@ -10,8 +10,9 @@ use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
-use crate::game_data::{GameData, Kind};
+use crate::game_data::{self, GameData, Kind};
 use crate::last_run::{self, LastRuns};
+use crate::profile_files;
 use crate::profiles::{Profiles, vault_folder};
 use crate::{ConvertedNotes, Event, Fix, LastRun, Profile, converter, holding_folder};
 
@@ -25,7 +26,8 @@ pub(crate) struct Conversion {
 struct Running {
     id: String,
     cancelled: bool,
-    /// Taken by the worker once the converter's output ends.
+    /// Set by the worker once the homebrew pictures are found and the converter starts, and taken
+    /// by it once the converter's output ends.
     child: Option<Child>,
 }
 
@@ -52,6 +54,8 @@ impl Conversion {
     /// title unticked, and its game data's `data` folder,
     /// unless [`Profile::blocker`] refuses it: one conversion at a time across the app, no
     /// download running, the vault folder there, game data downloaded and a book chosen.
+    /// The homebrew pictures are searched for on the conversion's worker thread, before the
+    /// converter starts; a converter that cannot start ends the conversion with no last run.
     pub(crate) fn start(
         &self,
         profiles: &mut Profiles,
@@ -99,50 +103,80 @@ impl Conversion {
             .map_err(|e| format!("Could not make the holding folder in the vault: {e}"))?;
         // Probed only now: the holding folder is the one entry sure to be on the vault's own disk.
         let folders = replaced(checked, case_blind([holding.clone()]));
-        // Beside the notes, so it goes with the holding folder; the converter reads a relative
-        // homebrew path from its working folder, not the config's.
-        let config = holding.join(CONVERSION_CONFIG);
-        let (homebrew, picture_warnings) = profiles
-            .write_conversion_config(id, &config, &folders)
-            .inspect_err(|_| {
-                let _ = holding_folder::discard(&holding);
-            })?;
-        let started = converter::start(&self.converter, &config, profile.rules, &data, &holding);
-        let (child, lines) = started.map_err(|e| {
+        let file = profiles.conversion_config(id).inspect_err(|_| {
             let _ = holding_folder::discard(&holding);
-            format!("Could not start the converter: {e}")
         })?;
+        let profile = profile.clone();
         let id = profile.id.clone();
         let (started, clock) = (SystemTime::now(), Instant::now());
         let books = profile.book_count();
         *running = Some(Running {
             id: id.clone(),
             cancelled: false,
-            child: Some(child),
+            child: None,
         });
         let _ = self.events.send(Event::ConversionStarted(id.clone()));
-        let (stop, stopped) = channel::<()>();
-        let (events, poll_id) = (self.events.clone(), id.clone());
-        let (poll_holding, poll_folders) = (holding.clone(), folders.clone());
-        // ponytail: counts every note once a second; count from the log if large conversions lag.
-        let poller = std::thread::spawn(move || {
-            let mut last = Vec::new();
-            while let Err(RecvTimeoutError::Timeout) = stopped.recv_timeout(Duration::from_secs(1))
-            {
-                let written = by_name(&written(&poll_holding, &poll_folders));
-                if written != last {
-                    let id = poll_id.clone();
-                    let _ = events.send(Event::ConversionProgress {
-                        id,
-                        written: written.clone(),
-                    });
-                    last = written;
-                }
-            }
-        });
         let (events, running) = (self.events.clone(), self.running.clone());
-        let (vault, last_runs) = (profile.vault.clone(), self.last_runs.clone());
+        let (program, last_runs) = (self.converter.clone(), self.last_runs.clone());
+        // The picture search walks every folder below each homebrew file, so it runs here, off the
+        // caller's thread, and the converter starts once it ends.
         std::thread::spawn(move || {
+            let homebrew = profile.homebrew_to_convert();
+            let (pictures, picture_warnings) =
+                game_data::homebrew_pictures(&homebrew, &profile.vault, &folders);
+            // Beside the notes, so it goes with the holding folder; the converter reads a relative
+            // homebrew path from its working folder, not the config's.
+            let config = holding.join(CONVERSION_CONFIG);
+            // Under the lock, so a cancel during the search stops the converter before it starts.
+            let lines = match running.lock().unwrap().as_mut().filter(|r| !r.cancelled) {
+                None => Err(CANCELLED.to_owned()),
+                Some(run) => {
+                    profile_files::write_with_homebrew(file, &homebrew, &pictures, &config)
+                        .map_err(|e| format!("Could not write the converter's settings: {e}"))
+                        .and_then(|()| {
+                            converter::start(&program, &config, profile.rules, &data, &holding)
+                                .map_err(|e| format!("Could not start the converter: {e}"))
+                        })
+                        .map(|(child, lines)| {
+                            run.child = Some(child);
+                            lines
+                        })
+                }
+            };
+            // A converter that never started leaves no last run, as a cancel does.
+            let lines = match lines {
+                Ok(lines) => lines,
+                Err(message) => {
+                    let _ = holding_folder::discard(&holding);
+                    *running.lock().unwrap() = None;
+                    let _ = events.send(Event::ConversionEnded {
+                        id,
+                        converted: false,
+                        message,
+                    });
+                    return;
+                }
+            };
+            let (stop, stopped) = channel::<()>();
+            let (poll_events, poll_id) = (events.clone(), id.clone());
+            let (poll_holding, poll_folders) = (holding.clone(), folders.clone());
+            // ponytail: counts every note once a second; count from the log if large conversions lag.
+            let poller = std::thread::spawn(move || {
+                let mut last = Vec::new();
+                while let Err(RecvTimeoutError::Timeout) =
+                    stopped.recv_timeout(Duration::from_secs(1))
+                {
+                    let written = by_name(&written(&poll_holding, &poll_folders));
+                    if written != last {
+                        let id = poll_id.clone();
+                        let _ = poll_events.send(Event::ConversionProgress {
+                            id,
+                            written: written.clone(),
+                        });
+                        last = written;
+                    }
+                }
+            });
             let mut log = Vec::new();
             // The Engine's own warnings lead the log, so the run lists them with the converter's.
             for line in picture_warnings.into_iter().chain(lines) {
@@ -165,7 +199,7 @@ impl Conversion {
                 .unwrap()
                 .as_ref()
                 .is_some_and(|r| r.cancelled);
-            let swap = || holding_folder::swap(&holding, &vault, &folders);
+            let swap = || holding_folder::swap(&holding, &profile.vault, &folders);
             let (converted, mut message, fix, keep) = ended(code, cancelled, &holding, swap);
             if !keep {
                 let _ = holding_folder::discard(&holding);
@@ -180,7 +214,7 @@ impl Conversion {
                     message: message.clone(),
                     fix,
                     books,
-                    homebrew,
+                    homebrew: homebrew.len(),
                     folders: notes,
                     warnings: last_run::warnings(&log),
                     log,
