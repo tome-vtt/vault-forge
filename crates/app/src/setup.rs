@@ -12,9 +12,11 @@ pub struct SetupSections {
     pub vault: String,
     pub compendium: String,
     pub rules: String,
-    /// The notes an earlier conversion left, as read for this vault and these folders; `None`
-    /// until read, and again once a conversion ends.
+    /// The notes an earlier conversion left, as the Engine last read them for a vault and its
+    /// folders; `None` until it answers.
     pub notes: Option<((PathBuf, Paths), Option<ConvertedNotes>)>,
+    /// The vault and folders the Engine was last asked about; `None` asks again.
+    pub asked: Option<(PathBuf, Paths)>,
     /// The vault folder field takes the keyboard focus on the next frame.
     pub focus_vault: bool,
 }
@@ -34,6 +36,7 @@ impl SetupSections {
             compendium: folder_name(&profile.config.paths.compendium),
             rules: folder_name(&profile.config.paths.rules),
             notes: None,
+            asked: None,
             focus_vault: false,
         }
     }
@@ -110,27 +113,29 @@ impl SetupSections {
                 });
             }
         });
-        // Read once per vault and folders, since it walks them.
+        // Asked once per vault and folders, since the Engine walks them.
         let read_for = (profile.vault.clone(), profile.config.paths.clone());
-        if self.notes.as_ref().is_none_or(|(key, _)| *key != read_for) {
-            self.notes = Some((read_for, engine.converted_notes(&profile.id)));
+        if self.asked.as_ref() != Some(&read_for) {
+            engine.send(Command::FindConvertedNotes(profile.id.clone()));
+            self.asked = Some(read_for.clone());
         }
+        let answer = self.notes.as_ref().filter(|(key, _)| *key == read_for);
         ui.add_space(8.0);
-        ui.horizontal_wrapped(
-            |ui| match self.notes.as_ref().and_then(|(_, n)| n.as_ref()) {
-                Some(notes) => {
-                    theme::pill(ui, theme::Pill::Warn, "Has notes");
-                    ui.weak(format!(
-                        "{} notes from the last conversion. Converting again replaces them.",
-                        thousands(notes.notes)
-                    ));
-                }
-                None => {
-                    theme::pill(ui, theme::Pill::Neutral, "Empty");
-                    ui.weak("No converted notes in this vault yet.");
-                }
-            },
-        );
+        ui.horizontal_wrapped(|ui| match answer.map(|(_, n)| n.as_ref()) {
+            // Nothing to say until the Engine answers.
+            None => {}
+            Some(Some(notes)) => {
+                theme::pill(ui, theme::Pill::Warn, "Has notes");
+                ui.weak(format!(
+                    "{} notes from the last conversion. Converting again replaces them.",
+                    thousands(notes.notes)
+                ));
+            }
+            Some(None) => {
+                theme::pill(ui, theme::Pill::Neutral, "Empty");
+                ui.weak("No converted notes in this vault yet.");
+            }
+        });
         ui.add_space(16.0);
         let fields: [(_, _, Field<Paths, String>); 2] = [
             ("Compendium folder", &mut self.compendium, |p| {
