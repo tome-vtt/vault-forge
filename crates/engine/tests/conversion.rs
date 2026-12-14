@@ -562,8 +562,7 @@ fn old_notes_a_swap_could_not_put_back_are_kept() {
 
     setup.engine.send(Command::Convert(id));
 
-    let refused = until_refused(&setup.events).pop();
-    let Some(Event::Failed(refused)) = refused else {
+    let Some(Event::Failed(refused)) = until_refused(&setup.events).pop() else {
         unreachable!()
     };
     assert!(refused.contains("could not be put back"), "{refused}");
@@ -592,8 +591,7 @@ fn old_notes_left_by_a_crash_mid_swap_are_not_deleted() {
 
     setup.engine.send(Command::Convert(id));
 
-    let refused = until_refused(&setup.events).pop();
-    let Some(Event::Failed(refused)) = refused else {
+    let Some(Event::Failed(refused)) = until_refused(&setup.events).pop() else {
         unreachable!()
     };
     assert!(refused.contains("could not be put back"), "{refused}");
@@ -1358,6 +1356,10 @@ fn a_convert_refused_for_a_vault_gone_since_the_profile_opened_reports_it_missin
         .iter()
         .any(|e| matches!(e, Event::Failed(m) if m == "Find the vault folder first."));
     assert!(refused, "{events:?}");
+    let started = events
+        .iter()
+        .any(|e| matches!(e, Event::ConversionStarted(_)));
+    assert!(!started, "a refused Convert never shows as converting");
 
     // Plugged back in: the refused one holds no conversion, so the next Convert goes ahead.
     std::fs::create_dir(&setup.vault).unwrap();

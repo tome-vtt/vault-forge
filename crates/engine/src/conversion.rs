@@ -101,7 +101,7 @@ impl Conversion {
         // The vault's disk and the picture search, which walks every folder below each homebrew
         // file, are only touched here, off the caller's thread; the converter starts once they end.
         std::thread::spawn(move || {
-            let holding = match hold(&profile, &events) {
+            let holding = match make_holding_folder(&profile, &events) {
                 Ok(holding) => holding,
                 Err(message) => {
                     // Cleared before the refusal is reported, so a Convert straight after it runs.
@@ -253,7 +253,7 @@ impl Drop for Conversion {
 /// Makes the conversion's holding folder in the profile's vault, or says why not. A vault folder
 /// gone since it was last looked for, as on a drive unplugged after the profile opened, is first
 /// reported with [`Event::VaultChecked`].
-fn hold(profile: &Profile, events: &Sender<Event>) -> Result<PathBuf, String> {
+fn make_holding_folder(profile: &Profile, events: &Sender<Event>) -> Result<PathBuf, String> {
     let vault = &profile.vault;
     if !vault.is_dir() {
         let _ = events.send(Event::VaultChecked {
