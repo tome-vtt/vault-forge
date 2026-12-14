@@ -54,8 +54,10 @@ impl Conversion {
     /// title unticked, and its game data's `data` folder,
     /// unless [`Profile::blocker`] refuses it: one conversion at a time across the app, no
     /// download running, the vault folder there, game data downloaded and a book chosen.
-    /// The homebrew pictures are searched for on the conversion's worker thread, before the
-    /// converter starts; a converter that cannot start ends the conversion with no last run.
+    /// The vault folder is looked for and the holding folder made on the conversion's worker
+    /// thread, which sends [`Event::ConversionStarted`] once it is made, or a `Failed` refusal;
+    /// the homebrew pictures are searched for there too, before the converter starts. A converter
+    /// that cannot start ends the conversion with no last run.
     pub(crate) fn start(
         &self,
         profiles: &mut Profiles,
@@ -69,18 +71,9 @@ impl Conversion {
         let downloading = p.downloads().iter().any(|(a, _)| game_data.is_running(a))
             || game_data.is_stopping(&p.images_address);
         let converting = running.as_ref().map(|r| r.id.as_str());
-        // On this thread, as the holding folder made next is: an unplugged network drive can
-        // hold the Engine here until the system gives up on it.
-        let vault_found = p.vault.is_dir();
-        if !vault_found {
-            // Gone since it was last checked, as on a drive unplugged after the profile opened.
-            let _ = self.events.send(Event::VaultChecked {
-                id: p.id.clone(),
-                vault: p.vault.clone(),
-                found: false,
-            });
-        }
-        if let Some(reason) = p.blocker(data.is_some(), downloading, vault_found, converting) {
+        // The vault is looked for on the worker: an unplugged network drive can hold a look until
+        // the system gives up on it.
+        if let Some(reason) = p.blocker(data.is_some(), downloading, true, converting) {
             return Err(reason.into());
         }
         let data = data.unwrap_or_default();
@@ -92,36 +85,36 @@ impl Conversion {
         profiles.refresh_config(id, images.as_deref())?;
         let profile = profiles.get(id)?;
         let checked = checked_folders(profile)?;
-        if holding_folder::holds_old_folders(&profile.vault) {
-            return Err(format!(
-                "Could not make the holding folder in the vault: {} still holds old notes that \
-                 could not be put back; move them back into the vault first",
-                profile.vault.join(holding_folder::NAME).display()
-            ));
-        }
-        let holding = holding_folder::create(&profile.vault)
-            .map_err(|e| format!("Could not make the holding folder in the vault: {e}"))?;
-        // Probed only now: the holding folder is the one entry sure to be on the vault's own disk.
-        let case_blind = case_blind([holding.clone()]).unwrap_or(cfg!(windows));
-        let folders = replaced(checked, case_blind);
-        let file = profiles.conversion_config(id).inspect_err(|_| {
-            let _ = holding_folder::discard(&holding);
-        })?;
+        let file = profiles.conversion_config(id)?;
         let profile = profile.clone();
         let id = profile.id.clone();
         let (started, clock) = (SystemTime::now(), Instant::now());
         let books = profile.book_count();
+        // Held from now, so a second Convert is refused while the worker looks at the vault.
         *running = Some(Running {
             id: id.clone(),
             cancelled: false,
             child: None,
         });
-        let _ = self.events.send(Event::ConversionStarted(id.clone()));
         let (events, running) = (self.events.clone(), self.running.clone());
         let (program, last_runs) = (self.converter.clone(), self.last_runs.clone());
-        // The picture search walks every folder below each homebrew file, so it runs here, off the
-        // caller's thread, and the converter starts once it ends.
+        // The vault's disk and the picture search, which walks every folder below each homebrew
+        // file, are only touched here, off the caller's thread; the converter starts once they end.
         std::thread::spawn(move || {
+            let holding = match hold(&profile, &events) {
+                Ok(holding) => holding,
+                Err(message) => {
+                    // Cleared before the refusal is reported, so a Convert straight after it runs.
+                    *running.lock().unwrap() = None;
+                    let _ = events.send(Event::Failed(message));
+                    return;
+                }
+            };
+            // Probed only now: the holding folder is the one entry sure to be on the vault's own
+            // disk. With nothing to tell, it goes by the platform.
+            let case_blind = case_blind([holding.clone()]).unwrap_or(cfg!(windows));
+            let folders = replaced(checked, case_blind);
+            let _ = events.send(Event::ConversionStarted(id.clone()));
             let homebrew = profile.homebrew_to_convert();
             let (pictures, picture_warnings) =
                 game_data::homebrew_pictures(&homebrew, &profile.vault, &folders);
@@ -255,6 +248,30 @@ impl Drop for Conversion {
             self.cancel(&id);
         }
     }
+}
+
+/// Makes the conversion's holding folder in the profile's vault, or says why not. A vault folder
+/// gone since it was last looked for, as on a drive unplugged after the profile opened, is first
+/// reported with [`Event::VaultChecked`].
+fn hold(profile: &Profile, events: &Sender<Event>) -> Result<PathBuf, String> {
+    let vault = &profile.vault;
+    if !vault.is_dir() {
+        let _ = events.send(Event::VaultChecked {
+            id: profile.id.clone(),
+            vault: vault.clone(),
+            found: false,
+        });
+        return Err(crate::FIND_THE_VAULT.into());
+    }
+    if holding_folder::holds_old_folders(vault) {
+        return Err(format!(
+            "Could not make the holding folder in the vault: {} still holds old notes that \
+             could not be put back; move them back into the vault first",
+            vault.join(holding_folder::NAME).display()
+        ));
+    }
+    holding_folder::create(vault)
+        .map_err(|e| format!("Could not make the holding folder in the vault: {e}"))
 }
 
 /// The converter config a conversion runs from, in the holding folder.

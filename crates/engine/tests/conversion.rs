@@ -562,11 +562,10 @@ fn old_notes_a_swap_could_not_put_back_are_kept() {
 
     setup.engine.send(Command::Convert(id));
 
-    let refused = setup.events.try_iter().find_map(|e| match e {
-        Event::Failed(m) => Some(m),
-        _ => None,
-    });
-    let refused = refused.expect("Convert is refused");
+    let refused = until_refused(&setup.events).pop();
+    let Some(Event::Failed(refused)) = refused else {
+        unreachable!()
+    };
     assert!(refused.contains("could not be put back"), "{refused}");
     assert_eq!(
         std::fs::read_to_string(&kept).unwrap(),
@@ -593,11 +592,10 @@ fn old_notes_left_by_a_crash_mid_swap_are_not_deleted() {
 
     setup.engine.send(Command::Convert(id));
 
-    let refused = setup.events.try_iter().find_map(|e| match e {
-        Event::Failed(m) => Some(m),
-        _ => None,
-    });
-    let refused = refused.expect("Convert is refused");
+    let refused = until_refused(&setup.events).pop();
+    let Some(Event::Failed(refused)) = refused else {
+        unreachable!()
+    };
     assert!(refused.contains("could not be put back"), "{refused}");
     assert!(
         refused.contains(&holding.display().to_string()),
@@ -1294,6 +1292,21 @@ fn vault_found(setup: &Setup, id: &str) -> bool {
     matches!(answer, Event::VaultChecked { found: true, .. })
 }
 
+/// The events up to and including the next `Failed` one, the reason a command was refused.
+fn until_refused(events: &Receiver<Event>) -> Vec<Event> {
+    let mut seen = Vec::new();
+    loop {
+        let event = events
+            .recv_timeout(Duration::from_secs(30))
+            .unwrap_or_else(|e| panic!("no refusal: {e}; {seen:?}"));
+        let refused = matches!(event, Event::Failed(_));
+        seen.push(event);
+        if refused {
+            return seen;
+        }
+    }
+}
+
 #[test]
 fn a_missing_vault_folder_is_reported_and_holds_convert_until_it_is_back() {
     let address = serve_game_data();
@@ -1304,11 +1317,11 @@ fn a_missing_vault_folder_is_reported_and_holds_convert_until_it_is_back() {
     setup.engine.send(Command::CheckVault(id.clone()));
     assert!(!vault_found(&setup, &id));
     setup.engine.send(Command::Convert(id.clone()));
-    let refused = setup.events.try_iter().find_map(|e| match e {
-        Event::Failed(message) => Some(message),
-        _ => None,
-    });
-    assert_eq!(refused.as_deref(), Some("Find the vault folder first."));
+    let refused = until_refused(&setup.events).pop();
+    assert!(
+        matches!(&refused, Some(Event::Failed(m)) if m == "Find the vault folder first."),
+        "{refused:?}"
+    );
     assert!(!setup.vault.exists(), "Convert does not make the vault");
 
     // An unplugged drive: a save that keeps the vault still goes ahead, and makes no folder.
@@ -1335,7 +1348,7 @@ fn a_convert_refused_for_a_vault_gone_since_the_profile_opened_reports_it_missin
 
     setup.engine.send(Command::Convert(id.clone()));
 
-    let events: Vec<Event> = setup.events.try_iter().collect();
+    let events = until_refused(&setup.events);
     let missing = events.iter().any(|e| {
         matches!(e, Event::VaultChecked { id: i, vault, found: false }
             if *i == id && *vault == setup.vault)
@@ -1345,6 +1358,11 @@ fn a_convert_refused_for_a_vault_gone_since_the_profile_opened_reports_it_missin
         .iter()
         .any(|e| matches!(e, Event::Failed(m) if m == "Find the vault folder first."));
     assert!(refused, "{events:?}");
+
+    // Plugged back in: the refused one holds no conversion, so the next Convert goes ahead.
+    std::fs::create_dir(&setup.vault).unwrap();
+    let (_, converted, message) = convert(&setup, &id);
+    assert!(converted, "{message}");
 }
 
 #[test]

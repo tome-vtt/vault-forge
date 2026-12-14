@@ -260,7 +260,7 @@ impl Profile {
             Some(id) if id == self.id => Some("Converting now."),
             Some(_) => Some("Another profile is converting."),
             None if downloading => Some("Waiting for the game data download to finish."),
-            None if !vault_found => Some("Find the vault folder first."),
+            None if !vault_found => Some(FIND_THE_VAULT),
             None if !ready => Some("Fix the game data address first."),
             None if self.book_count() == 0 => Some("Choose at least one book first."),
             None => None,
@@ -538,6 +538,8 @@ pub struct ConvertedNotes {
 }
 
 const WAIT_FOR_CONVERSION: &str = "Wait for the conversion to finish.";
+/// Why Convert is off while the profile's vault folder is gone.
+const FIND_THE_VAULT: &str = "Find the vault folder first.";
 
 /// The bundled converter of the app program at `app`: in the `converter` folder beside it, or
 /// where the Linux packages (`usr/lib/vault-forge`) keep it. Beside the app when none is there.
