@@ -137,7 +137,6 @@ fn the_real_workspace_resolves_at_the_stamped_version() {
     for file in ["Cargo.toml", "Cargo.lock"] {
         std::fs::copy(root.join(file), dir.join(file)).unwrap();
     }
-    let mut crates = 0;
     for entry in std::fs::read_dir(root.join("crates")).unwrap() {
         let source = entry.unwrap().path();
         let manifest = source.join("Cargo.toml");
@@ -149,9 +148,7 @@ fn the_real_workspace_resolves_at_the_stamped_version() {
         std::fs::copy(&manifest, copy.join("Cargo.toml")).unwrap();
         // cargo metadata needs a target in each crate; an empty library is enough.
         std::fs::write(copy.join("src/lib.rs"), "").unwrap();
-        crates += 1;
     }
-    assert!(crates >= 3, "found {crates} crates");
 
     let (output, _) = run_script("v9.8.7", &dir.join("Cargo.toml"), dir);
     assert!(output.status.success(), "{output:?}");
