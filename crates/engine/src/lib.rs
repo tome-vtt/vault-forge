@@ -414,6 +414,9 @@ pub enum Command {
     Convert(String),
     /// Stops the profile's conversion; its vault stays as it was.
     CancelConversion(String),
+    /// Looks for the notes an earlier conversion left in the profile's vault, answering with
+    /// [`Event::ConvertedNotesFound`].
+    FindConvertedNotes(String),
     /// Writes the log of the profile's last run to the file, one line each.
     SaveLog {
         id: String,
@@ -447,6 +450,15 @@ pub enum Event {
         id: String,
         vault: PathBuf,
         found: bool,
+    },
+    /// The notes an earlier conversion left in the profile's vault `vault`, in its compendium and
+    /// rules folders `paths`; `None` when there are none, so converting replaces nothing. An
+    /// answer for a vault or folders the profile has since left is out of date.
+    ConvertedNotesFound {
+        id: String,
+        vault: PathBuf,
+        paths: Paths,
+        notes: Option<ConvertedNotes>,
     },
     /// A newer Vault Forge than [`VERSION`] is out; `page` is its release page and `released`
     /// its day, `2026-10-27`, or empty when GitHub does not say.
@@ -604,13 +616,6 @@ impl Engine {
         self.profiles.lock().unwrap().file(id)
     }
 
-    /// The notes an earlier conversion left in the profile's vault; `None` when there are none,
-    /// so converting replaces nothing.
-    pub fn converted_notes(&self, id: &str) -> Option<ConvertedNotes> {
-        let profiles = self.profiles.lock().unwrap();
-        conversion::converted_notes(profiles.get(id).ok()?)
-    }
-
     /// The record of the profile's most recent conversion; `None` before its first.
     pub fn last_run(&self, id: &str) -> Option<LastRun> {
         self.last_runs.load(id)
@@ -675,6 +680,19 @@ impl Engine {
                 self.conversion.cancel(&id);
                 Ok(())
             }
+            Command::FindConvertedNotes(id) => profiles.get(&id).map(|p| {
+                let (profile, events) = (p.clone(), self.events.clone());
+                // It walks the vault, whose drive can take a while to answer.
+                std::thread::spawn(move || {
+                    let notes = conversion::converted_notes(&profile);
+                    let _ = events.send(Event::ConvertedNotesFound {
+                        id: profile.id,
+                        vault: profile.vault,
+                        paths: profile.config.paths,
+                        notes,
+                    });
+                });
+            }),
             Command::SaveLog { id, to } => self.last_runs.save_log(&id, &to),
             Command::SetAppearance(appearance) => {
                 self.settings.lock().unwrap().set_appearance(appearance)

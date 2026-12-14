@@ -81,10 +81,8 @@ impl Conversion {
             (_, Some(later)) => {
                 let (profile, events) = (p.clone(), self.events.clone());
                 std::thread::spawn(move || {
-                    let message = match vault_gone(&profile, &events) {
-                        true => crate::FIND_THE_VAULT,
-                        false => later,
-                    };
+                    let gone = vault_gone(&profile, &events);
+                    let message = if gone { crate::FIND_THE_VAULT } else { later };
                     let _ = events.send(Event::Failed(message.into()));
                 });
                 return Ok(());
@@ -466,9 +464,7 @@ fn walk(dir: &Path, notes: &mut usize, newest: &mut SystemTime) {
 }
 
 /// The notes the profile's compendium and rules folders hold in the vault; `None` when they hold
-/// none.
-// ponytail: walks the folders on the caller's thread; move it to a worker if a vault of many
-// thousand notes makes Convert pause.
+/// none. It walks the folders, so the Engine runs it on a worker thread.
 pub(crate) fn converted_notes(profile: &Profile) -> Option<ConvertedNotes> {
     let checked = checked_folders(profile).ok()?;
     // With no holding folder between conversions, the vault's own entries are probed.

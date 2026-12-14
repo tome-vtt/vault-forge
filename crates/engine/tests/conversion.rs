@@ -134,6 +134,31 @@ fn wait(events: &Receiver<Event>, wanted: impl Fn(&Event) -> bool) -> Event {
     }
 }
 
+/// The notes an earlier conversion left in the profile's vault, as the Engine answers them.
+fn converted_notes(setup: &Setup, id: &str) -> Option<vault_forge_engine::ConvertedNotes> {
+    setup.engine.send(Command::FindConvertedNotes(id.into()));
+    let found = wait(&setup.events, |e| {
+        matches!(e, Event::ConvertedNotesFound { .. })
+    });
+    let Event::ConvertedNotesFound {
+        id: of,
+        vault,
+        paths,
+        notes,
+    } = found
+    else {
+        unreachable!()
+    };
+    let profile = setup.engine.profiles().into_iter().find(|p| p.id == id);
+    let profile = profile.unwrap();
+    // Named for the vault and folders it was read for, so the screens can tell a stale answer.
+    assert_eq!(
+        (of.as_str(), vault, paths),
+        (id, profile.vault, profile.config.paths)
+    );
+    notes
+}
+
 /// Converts the profile and returns its log lines and how it ended.
 fn convert(setup: &Setup, id: &str) -> (Vec<String>, bool, String) {
     setup.engine.send(Command::Convert(id.into()));
@@ -415,11 +440,11 @@ fn the_engine_says_whether_the_vault_has_converted_notes() {
     let address = serve_game_data();
     let setup = setup(&address);
     let id = setup.engine.profiles()[0].id.clone();
-    assert_eq!(setup.engine.converted_notes(&id), None);
+    assert_eq!(converted_notes(&setup, &id), None);
 
     convert(&setup, &id);
 
-    let notes = setup.engine.converted_notes(&id).unwrap();
+    let notes = converted_notes(&setup, &id).unwrap();
     assert_eq!(notes.notes, 2);
     assert_eq!(notes.folders, ["compendium/", "rules/"]);
     assert!(notes.written > std::time::SystemTime::UNIX_EPOCH);
@@ -802,7 +827,7 @@ fn counting_converted_notes_does_not_follow_a_symlink_loop() {
     let compendium = setup.vault.join("compendium");
     std::os::unix::fs::symlink(&compendium, compendium.join("loop")).unwrap();
 
-    let notes = setup.engine.converted_notes(&id).unwrap();
+    let notes = converted_notes(&setup, &id).unwrap();
 
     assert_eq!(notes.notes, 3, "two notes and the link, not followed");
 }
