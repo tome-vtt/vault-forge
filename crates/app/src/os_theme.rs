@@ -59,9 +59,13 @@ fn reduce_motion() -> bool {
 
 #[cfg(target_os = "linux")]
 mod portal {
+    use std::pin::Pin;
+
     use eframe::egui::Theme;
-    use zbus::blocking::{Connection, Proxy};
-    use zbus::zvariant::{OwnedValue, Value};
+    // zbus 6 has no blocking API and no stream combinators; its own futures-core re-export
+    // polls the signal stream without a new dependency.
+    use zbus::export::futures_core::Stream;
+    use zbus::{Connection, OwnedVariant, Proxy, Variant};
 
     const NAMESPACE: &str = "org.freedesktop.appearance";
     const KEY: &str = "color-scheme";
@@ -70,54 +74,65 @@ mod portal {
     const MOTION_KEY: &str = "enable-animations";
 
     /// The portal's colour scheme: 1 prefers dark; 0 (no preference) and 2 show light.
-    pub fn theme(scheme: &Value) -> Option<Theme> {
+    pub fn theme(scheme: &Variant) -> Option<Theme> {
         match scheme {
-            Value::U32(1) => Some(Theme::Dark),
-            Value::U32(_) => Some(Theme::Light),
+            Variant::U32(1) => Some(Theme::Dark),
+            Variant::U32(_) => Some(Theme::Light),
             // Portals older than `ReadOne` wrap the value once more.
-            Value::Value(inner) => theme(inner),
+            Variant::Variant(inner) => theme(inner),
             _ => None,
         }
     }
 
     /// GNOME's animations switch: off asks for reduced motion.
-    pub fn reduce_motion(animations: &Value) -> Option<bool> {
+    pub fn reduce_motion(animations: &Variant) -> Option<bool> {
         match animations {
-            Value::Bool(on) => Some(!on),
-            Value::Value(inner) => reduce_motion(inner),
+            Variant::Bool(on) => Some(!on),
+            Variant::Variant(inner) => reduce_motion(inner),
             _ => None,
         }
     }
 
     /// Sends the current theme and reduced motion, then each change until the session bus goes
-    /// away.
+    /// away. Blocks the calling thread, which runs the connection.
     pub fn watch(send: impl Fn(Theme), send_motion: impl Fn(bool)) -> zbus::Result<()> {
-        let bus = Connection::session()?;
+        zbus::block_on(watch_async(send, send_motion))
+    }
+
+    async fn read(settings: &Proxy<'_>, namespace: &str, key: &str) -> zbus::Result<OwnedVariant> {
+        match settings.call("ReadOne", &(namespace, key)).await {
+            Ok(value) => Ok(value),
+            Err(_) => settings.call("Read", &(namespace, key)).await,
+        }
+    }
+
+    async fn watch_async(send: impl Fn(Theme), send_motion: impl Fn(bool)) -> zbus::Result<()> {
+        let bus = Connection::session().await?;
         let settings = Proxy::new(
             &bus,
             "org.freedesktop.portal.Desktop",
             "/org/freedesktop/portal/desktop",
             "org.freedesktop.portal.Settings",
-        )?;
+        )
+        .await?;
         // Subscribe first, so a change while reading the current value is not missed.
-        let changes = settings.receive_signal("SettingChanged")?;
+        let mut changes = settings.receive_signal("SettingChanged").await?;
         // Desktops without GNOME's key leave the track sliding.
-        if let Ok(animations) = settings
-            .call::<_, _, OwnedValue>("ReadOne", &(MOTION_NAMESPACE, MOTION_KEY))
-            .or_else(|_| settings.call("Read", &(MOTION_NAMESPACE, MOTION_KEY)))
+        if let Ok(animations) = read(&settings, MOTION_NAMESPACE, MOTION_KEY).await
             && let Some(reduce) = reduce_motion(&animations)
         {
             send_motion(reduce);
         }
-        let scheme: OwnedValue = settings
-            .call("ReadOne", &(NAMESPACE, KEY))
-            .or_else(|_| settings.call("Read", &(NAMESPACE, KEY)))?;
+        let scheme = read(&settings, NAMESPACE, KEY).await?;
         if let Some(theme) = theme(&scheme) {
             send(theme);
         }
-        for change in changes {
-            let Ok((namespace, key, value)) =
-                change.body().deserialize::<(String, String, OwnedValue)>()
+        while let Some(change) =
+            std::future::poll_fn(|cx| Pin::new(&mut changes).poll_next(cx)).await
+        {
+            let Ok((namespace, key, value)) = change
+                .body()
+                .deserialize::<(String, String, OwnedVariant)>()
             else {
                 continue;
             };
@@ -143,23 +158,23 @@ mod portal {
 
         #[test]
         fn only_a_dark_preference_shows_dark() {
-            assert_eq!(theme(&Value::U32(0)), Some(Theme::Light));
-            assert_eq!(theme(&Value::U32(1)), Some(Theme::Dark));
-            assert_eq!(theme(&Value::U32(2)), Some(Theme::Light));
+            assert_eq!(theme(&Variant::U32(0)), Some(Theme::Light));
+            assert_eq!(theme(&Variant::U32(1)), Some(Theme::Dark));
+            assert_eq!(theme(&Variant::U32(2)), Some(Theme::Light));
         }
 
         #[test]
         fn animations_switched_off_ask_for_reduced_motion() {
-            assert_eq!(reduce_motion(&Value::Bool(false)), Some(true));
-            assert_eq!(reduce_motion(&Value::Bool(true)), Some(false));
-            let wrapped = Value::Value(Box::new(Value::Bool(false)));
+            assert_eq!(reduce_motion(&Variant::Bool(false)), Some(true));
+            assert_eq!(reduce_motion(&Variant::Bool(true)), Some(false));
+            let wrapped = Variant::Variant(Box::new(Variant::Bool(false)));
             assert_eq!(reduce_motion(&wrapped), Some(true));
-            assert_eq!(reduce_motion(&Value::U32(0)), None);
+            assert_eq!(reduce_motion(&Variant::U32(0)), None);
         }
 
         #[test]
         fn reads_the_older_portal_s_wrapped_value() {
-            let wrapped = Value::Value(Box::new(Value::U32(1)));
+            let wrapped = Variant::Variant(Box::new(Variant::U32(1)));
             assert_eq!(theme(&wrapped), Some(Theme::Dark));
         }
     }

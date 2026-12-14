@@ -60,15 +60,15 @@ runner, checks the converter, its licence and the examples are in its `converter
 the real converter once on the tiny sample in `installer/smoke/`. Then
 `installer/sign-and-package.ps1` signs the app, builds a per-user installer with Silk Setup
 (`installer/vault-forge.toml`), signs it and verifies both signatures. Only then does the workflow
-publish the installer to a GitHub release.
+publish the installer, with the Linux packages, to a GitHub release.
 
-The Linux packages are built on GitHub's `ubuntu-latest` runner: a
+The Linux packages are built first, by the same workflow on GitHub's `ubuntu-latest` runner: a
 release build, the bundle step into `target/release`, then
 [cargo-packager](https://github.com/crabnebula-dev/cargo-packager), set up in
 `crates/app/Cargo.toml`, makes the AppImage and the .deb in `target/packages`.
 `packaging/smoke-test.sh <package>` unpacks each one, checks it carries the arcane icon, and runs
-the same smoke test on the converter inside it; publish a package only once it passes. `release.yml` has no Linux jobs yet,
-so these steps are not automated.
+the same smoke test on the converter inside it. A package that fails stops the release: nothing
+is published.
 
 The workflow needs a `release` environment holding the Azure signing variables TomeVTT's desktop
 release uses (`AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`,
