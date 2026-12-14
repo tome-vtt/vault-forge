@@ -449,10 +449,10 @@ fn convert_is_refused_until_the_game_data_is_downloaded() {
 
     engine.send(Command::Convert(id));
 
+    let refused = until_refused(&events).pop();
     assert!(
-        events
-            .try_iter()
-            .any(|e| matches!(&e, Event::Failed(m) if m == "Fix the game data address first."))
+        matches!(&refused, Some(Event::Failed(m)) if m == "Fix the game data address first."),
+        "{refused:?}"
     );
 }
 
@@ -1034,11 +1034,10 @@ fn a_refused_conversion_leaves_the_profile_file_as_it_was() {
 
     setup.engine.send(Command::Convert(profile.id.clone()));
 
+    let refused = until_refused(&setup.events).pop();
     assert!(
-        setup
-            .events
-            .try_iter()
-            .any(|e| matches!(&e, Event::Failed(m) if m == "Choose at least one book first."))
+        matches!(&refused, Some(Event::Failed(m)) if m == "Choose at least one book first."),
+        "{refused:?}"
     );
     assert_eq!(std::fs::read(&file).unwrap(), before);
 }
@@ -1365,6 +1364,28 @@ fn a_convert_refused_for_a_vault_gone_since_the_profile_opened_reports_it_missin
     std::fs::create_dir(&setup.vault).unwrap();
     let (_, converted, message) = convert(&setup, &id);
     assert!(converted, "{message}");
+}
+
+#[test]
+fn a_gone_vault_is_the_reason_given_before_a_missing_book() {
+    let address = serve_game_data();
+    let setup = setup(&address);
+    let id = setup.engine.profiles()[0].id.clone();
+    choose(&setup, &id, &[]);
+    wait(&setup.events, |e| matches!(e, Event::ProfileSaved(_)));
+    std::fs::remove_dir(&setup.vault).unwrap();
+
+    setup.engine.send(Command::Convert(id.clone()));
+
+    let mut events = until_refused(&setup.events);
+    assert!(
+        matches!(events.pop(), Some(Event::Failed(m)) if m == "Find the vault folder first."),
+        "{events:?}"
+    );
+    let missing = events
+        .iter()
+        .any(|e| matches!(e, Event::VaultChecked { found: false, .. }));
+    assert!(missing, "{events:?}");
 }
 
 #[test]

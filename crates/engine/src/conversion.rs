@@ -71,10 +71,25 @@ impl Conversion {
         let downloading = p.downloads().iter().any(|(a, _)| game_data.is_running(a))
             || game_data.is_stopping(&p.images_address);
         let converting = running.as_ref().map(|r| r.id.as_str());
-        // The vault is looked for on the worker: an unplugged network drive can hold a look until
-        // the system gives up on it.
-        if let Some(reason) = p.blocker(data.is_some(), downloading, true, converting) {
-            return Err(reason.into());
+        // The vault is only looked for off this thread: an unplugged network drive can hold a look
+        // until the system gives up on it.
+        let reason = |vault_found| p.blocker(data.is_some(), downloading, vault_found, converting);
+        match (reason(false), reason(true)) {
+            // A reason that comes before the vault's is given at once.
+            (Some(first), _) if first != crate::FIND_THE_VAULT => return Err(first.into()),
+            // One that comes after it waits for the vault's own answer.
+            (_, Some(later)) => {
+                let (profile, events) = (p.clone(), self.events.clone());
+                std::thread::spawn(move || {
+                    let message = match vault_gone(&profile, &events) {
+                        true => crate::FIND_THE_VAULT,
+                        false => later,
+                    };
+                    let _ = events.send(Event::Failed(message.into()));
+                });
+                return Ok(());
+            }
+            (_, None) => {}
         }
         let data = data.unwrap_or_default();
         let images = p
@@ -250,17 +265,24 @@ impl Drop for Conversion {
     }
 }
 
-/// Makes the conversion's holding folder in the profile's vault, or says why not. A vault folder
-/// gone since it was last looked for, as on a drive unplugged after the profile opened, is first
-/// reported with [`Event::VaultChecked`].
-fn make_holding_folder(profile: &Profile, events: &Sender<Event>) -> Result<PathBuf, String> {
-    let vault = &profile.vault;
-    if !vault.is_dir() {
+/// Whether the profile's vault folder is gone, as on a drive unplugged after the profile opened;
+/// a gone one is reported with [`Event::VaultChecked`].
+fn vault_gone(profile: &Profile, events: &Sender<Event>) -> bool {
+    let gone = !profile.vault.is_dir();
+    if gone {
         let _ = events.send(Event::VaultChecked {
             id: profile.id.clone(),
-            vault: vault.clone(),
+            vault: profile.vault.clone(),
             found: false,
         });
+    }
+    gone
+}
+
+/// Makes the conversion's holding folder in the profile's vault, or says why not.
+fn make_holding_folder(profile: &Profile, events: &Sender<Event>) -> Result<PathBuf, String> {
+    let vault = &profile.vault;
+    if vault_gone(profile, events) {
         return Err(crate::FIND_THE_VAULT.into());
     }
     if holding_folder::holds_old_folders(vault) {
