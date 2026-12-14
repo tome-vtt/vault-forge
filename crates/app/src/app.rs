@@ -2117,6 +2117,33 @@ mod tests {
     }
 
     #[test]
+    fn a_convert_waits_past_a_late_answer_for_the_vault_the_profile_left() {
+        let dir = tempfile::tempdir().unwrap();
+        let other = dir.path().join("other");
+        std::fs::create_dir_all(other.join("compendium")).unwrap();
+        std::fs::write(other.join("compendium/old.md"), "old").unwrap();
+        let (mut harness, events, heard) = harness_on_profile_heard(dir.path(), 1280.0);
+        choose_a_book(&harness);
+        let profile = harness.state().engine.profiles().remove(0);
+        let profile = Profile {
+            vault: other.clone(),
+            ..profile
+        };
+        harness.state().engine.send(Command::SaveProfile(profile));
+        game_data(&events, ready());
+        harness.run();
+
+        harness.get_by_label("Convert 1 book").click();
+        harness.run();
+        // The first vault's empty answer arrives late, before the new vault's.
+        forward_notes(&heard, &events, |at, _| at == other);
+        harness.run();
+
+        harness.get_by_label("Replace the converted notes?");
+        assert!(!convert_sent(&heard, NO_REFUSAL));
+    }
+
+    #[test]
     fn a_vault_with_no_converted_notes_converts_without_asking() {
         let dir = tempfile::tempdir().unwrap();
         let (mut harness, events, heard) = harness_on_profile_heard(dir.path(), 1280.0);
