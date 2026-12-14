@@ -9,7 +9,7 @@ repository.workspace = true
 chrono = { version = "0.4.45", default-features = false, features = ["clock"] }
 directories = "6.0.0"
 eframe = "0.37.0"
-rfd = "0.17.2"
+rfd = "0.18.0"
 vault-forge-engine = { path = "../engine" }
 
 [build-dependencies]
@@ -22,7 +22,7 @@ zip = { version = "9.5.1", default-features = false }
 
 # The OS colour scheme on Linux, where the window layer does not report it.
 [target.'cfg(target_os = "linux")'.dependencies]
-zbus = { version = "5.19.0", default-features = false, features = ["async-io", "blocking-api"] }
+zbus = { version = "6.6.0", default-features = false, features = ["default-rt", "proxy"] }
 
 # The OS reduced-motion setting, which no window layer reports.
 [target.'cfg(windows)'.dependencies]
