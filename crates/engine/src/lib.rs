@@ -260,7 +260,7 @@ impl Profile {
             Some(id) if id == self.id => Some("Converting now."),
             Some(_) => Some("Another profile is converting."),
             None if downloading => Some("Waiting for the game data download to finish."),
-            None if !vault_found => Some("Find the vault folder first."),
+            None if !vault_found => Some(FIND_THE_VAULT),
             None if !ready => Some("Fix the game data address first."),
             None if self.book_count() == 0 => Some("Choose at least one book first."),
             None => None,
@@ -409,10 +409,14 @@ pub enum Command {
     /// Stops every download the profile has running.
     CancelDownload(String),
     /// Converts the profile's chosen books into its vault, unless Convert is off for it (see
-    /// [`Profile::convert_blocker`]); a refusal is a `Failed` event with the reason.
+    /// [`Profile::convert_blocker`]); a refusal is a `Failed` event with the reason, after a
+    /// `VaultChecked` when the vault folder is gone.
     Convert(String),
     /// Stops the profile's conversion; its vault stays as it was.
     CancelConversion(String),
+    /// Looks for the notes an earlier conversion left in the profile's vault, answering with
+    /// [`Event::ConvertedNotesFound`].
+    FindConvertedNotes(String),
     /// Writes the log of the profile's last run to the file, one line each.
     SaveLog {
         id: String,
@@ -447,6 +451,15 @@ pub enum Event {
         vault: PathBuf,
         found: bool,
     },
+    /// The notes an earlier conversion left in the profile's vault `vault`, in its compendium and
+    /// rules folders `paths`; `None` when there are none, so converting replaces nothing. An
+    /// answer for a vault or folders the profile has since left is out of date.
+    ConvertedNotesFound {
+        id: String,
+        vault: PathBuf,
+        paths: Paths,
+        notes: Option<ConvertedNotes>,
+    },
     /// A newer Vault Forge than [`VERSION`] is out; `page` is its release page and `released`
     /// its day, `2026-10-27`, or empty when GitHub does not say.
     NewerRelease {
@@ -470,7 +483,8 @@ pub enum Event {
     },
     /// The profile's conversion ended. `converted` only when the notes replaced the vault's
     /// converted notes; otherwise the vault is as it was. `message` says so in one sentence.
-    /// Unless it was cancelled, its [`LastRun`] is saved before this is sent.
+    /// Unless it was cancelled or the converter never started, its [`LastRun`] is saved before
+    /// this is sent.
     ConversionEnded {
         id: String,
         converted: bool,
@@ -536,6 +550,8 @@ pub struct ConvertedNotes {
 }
 
 const WAIT_FOR_CONVERSION: &str = "Wait for the conversion to finish.";
+/// Why Convert is off while the profile's vault folder is gone.
+const FIND_THE_VAULT: &str = "Find the vault folder first.";
 
 /// The bundled converter of the app program at `app`: in the `converter` folder beside it, or
 /// where the Linux packages (`usr/lib/vault-forge`) keep it. Beside the app when none is there.
@@ -598,13 +614,6 @@ impl Engine {
     /// The profile's converter config file, which the converter can also run from the command line.
     pub fn profile_file(&self, id: &str) -> PathBuf {
         self.profiles.lock().unwrap().file(id)
-    }
-
-    /// The notes an earlier conversion left in the profile's vault; `None` when there are none,
-    /// so converting replaces nothing.
-    pub fn converted_notes(&self, id: &str) -> Option<ConvertedNotes> {
-        let profiles = self.profiles.lock().unwrap();
-        conversion::converted_notes(profiles.get(id).ok()?)
     }
 
     /// The record of the profile's most recent conversion; `None` before its first.
@@ -671,6 +680,19 @@ impl Engine {
                 self.conversion.cancel(&id);
                 Ok(())
             }
+            Command::FindConvertedNotes(id) => profiles.get(&id).map(|p| {
+                let (profile, events) = (p.clone(), self.events.clone());
+                // It walks the vault, whose drive can take a while to answer.
+                std::thread::spawn(move || {
+                    let notes = conversion::converted_notes(&profile);
+                    let _ = events.send(Event::ConvertedNotesFound {
+                        id: profile.id,
+                        vault: profile.vault,
+                        paths: profile.config.paths,
+                        notes,
+                    });
+                });
+            }),
             Command::SaveLog { id, to } => self.last_runs.save_log(&id, &to),
             Command::SetAppearance(appearance) => {
                 self.settings.lock().unwrap().set_appearance(appearance)

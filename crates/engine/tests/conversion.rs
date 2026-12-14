@@ -134,6 +134,31 @@ fn wait(events: &Receiver<Event>, wanted: impl Fn(&Event) -> bool) -> Event {
     }
 }
 
+/// The notes an earlier conversion left in the profile's vault, as the Engine answers them.
+fn converted_notes(setup: &Setup, id: &str) -> Option<vault_forge_engine::ConvertedNotes> {
+    setup.engine.send(Command::FindConvertedNotes(id.into()));
+    let found = wait(&setup.events, |e| {
+        matches!(e, Event::ConvertedNotesFound { .. })
+    });
+    let Event::ConvertedNotesFound {
+        id: of,
+        vault,
+        paths,
+        notes,
+    } = found
+    else {
+        unreachable!()
+    };
+    let profile = setup.engine.profiles().into_iter().find(|p| p.id == id);
+    let profile = profile.unwrap();
+    // Named for the vault and folders it was read for, so the screens can tell a stale answer.
+    assert_eq!(
+        (of.as_str(), vault, paths),
+        (id, profile.vault, profile.config.paths)
+    );
+    notes
+}
+
 /// Converts the profile and returns its log lines and how it ended.
 fn convert(setup: &Setup, id: &str) -> (Vec<String>, bool, String) {
     setup.engine.send(Command::Convert(id.into()));
@@ -415,11 +440,11 @@ fn the_engine_says_whether_the_vault_has_converted_notes() {
     let address = serve_game_data();
     let setup = setup(&address);
     let id = setup.engine.profiles()[0].id.clone();
-    assert_eq!(setup.engine.converted_notes(&id), None);
+    assert_eq!(converted_notes(&setup, &id), None);
 
     convert(&setup, &id);
 
-    let notes = setup.engine.converted_notes(&id).unwrap();
+    let notes = converted_notes(&setup, &id).unwrap();
     assert_eq!(notes.notes, 2);
     assert_eq!(notes.folders, ["compendium/", "rules/"]);
     assert!(notes.written > std::time::SystemTime::UNIX_EPOCH);
@@ -449,10 +474,10 @@ fn convert_is_refused_until_the_game_data_is_downloaded() {
 
     engine.send(Command::Convert(id));
 
+    let refused = until_refused(&events).pop();
     assert!(
-        events
-            .try_iter()
-            .any(|e| matches!(&e, Event::Failed(m) if m == "Fix the game data address first."))
+        matches!(&refused, Some(Event::Failed(m)) if m == "Fix the game data address first."),
+        "{refused:?}"
     );
 }
 
@@ -562,11 +587,9 @@ fn old_notes_a_swap_could_not_put_back_are_kept() {
 
     setup.engine.send(Command::Convert(id));
 
-    let refused = setup.events.try_iter().find_map(|e| match e {
-        Event::Failed(m) => Some(m),
-        _ => None,
-    });
-    let refused = refused.expect("Convert is refused");
+    let Some(Event::Failed(refused)) = until_refused(&setup.events).pop() else {
+        unreachable!()
+    };
     assert!(refused.contains("could not be put back"), "{refused}");
     assert_eq!(
         std::fs::read_to_string(&kept).unwrap(),
@@ -593,11 +616,9 @@ fn old_notes_left_by_a_crash_mid_swap_are_not_deleted() {
 
     setup.engine.send(Command::Convert(id));
 
-    let refused = setup.events.try_iter().find_map(|e| match e {
-        Event::Failed(m) => Some(m),
-        _ => None,
-    });
-    let refused = refused.expect("Convert is refused");
+    let Some(Event::Failed(refused)) = until_refused(&setup.events).pop() else {
+        unreachable!()
+    };
     assert!(refused.contains("could not be put back"), "{refused}");
     assert!(
         refused.contains(&holding.display().to_string()),
@@ -806,7 +827,7 @@ fn counting_converted_notes_does_not_follow_a_symlink_loop() {
     let compendium = setup.vault.join("compendium");
     std::os::unix::fs::symlink(&compendium, compendium.join("loop")).unwrap();
 
-    let notes = setup.engine.converted_notes(&id).unwrap();
+    let notes = converted_notes(&setup, &id).unwrap();
 
     assert_eq!(notes.notes, 3, "two notes and the link, not followed");
 }
@@ -1038,11 +1059,10 @@ fn a_refused_conversion_leaves_the_profile_file_as_it_was() {
 
     setup.engine.send(Command::Convert(profile.id.clone()));
 
+    let refused = until_refused(&setup.events).pop();
     assert!(
-        setup
-            .events
-            .try_iter()
-            .any(|e| matches!(&e, Event::Failed(m) if m == "Choose at least one book first."))
+        matches!(&refused, Some(Event::Failed(m)) if m == "Choose at least one book first."),
+        "{refused:?}"
     );
     assert_eq!(std::fs::read(&file).unwrap(), before);
 }
@@ -1294,6 +1314,21 @@ fn vault_found(setup: &Setup, id: &str) -> bool {
     matches!(answer, Event::VaultChecked { found: true, .. })
 }
 
+/// The events up to and including the next `Failed` one, the reason a command was refused.
+fn until_refused(events: &Receiver<Event>) -> Vec<Event> {
+    let mut seen = Vec::new();
+    loop {
+        let event = events
+            .recv_timeout(Duration::from_secs(30))
+            .unwrap_or_else(|e| panic!("no refusal: {e}; {seen:?}"));
+        let refused = matches!(event, Event::Failed(_));
+        seen.push(event);
+        if refused {
+            return seen;
+        }
+    }
+}
+
 #[test]
 fn a_missing_vault_folder_is_reported_and_holds_convert_until_it_is_back() {
     let address = serve_game_data();
@@ -1304,11 +1339,11 @@ fn a_missing_vault_folder_is_reported_and_holds_convert_until_it_is_back() {
     setup.engine.send(Command::CheckVault(id.clone()));
     assert!(!vault_found(&setup, &id));
     setup.engine.send(Command::Convert(id.clone()));
-    let refused = setup.events.try_iter().find_map(|e| match e {
-        Event::Failed(message) => Some(message),
-        _ => None,
-    });
-    assert_eq!(refused.as_deref(), Some("Find the vault folder first."));
+    let refused = until_refused(&setup.events).pop();
+    assert!(
+        matches!(&refused, Some(Event::Failed(m)) if m == "Find the vault folder first."),
+        "{refused:?}"
+    );
     assert!(!setup.vault.exists(), "Convert does not make the vault");
 
     // An unplugged drive: a save that keeps the vault still goes ahead, and makes no folder.
@@ -1323,6 +1358,59 @@ fn a_missing_vault_folder_is_reported_and_holds_convert_until_it_is_back() {
     std::fs::create_dir(&setup.vault).unwrap();
     setup.engine.send(Command::CheckVault(id.clone()));
     assert!(vault_found(&setup, &id));
+}
+
+#[test]
+fn a_convert_refused_for_a_vault_gone_since_the_profile_opened_reports_it_missing() {
+    let address = serve_game_data();
+    let setup = setup(&address);
+    let id = setup.engine.profiles()[0].id.clone();
+    // Unplugged after the profile opened: nothing has looked since.
+    std::fs::remove_dir(&setup.vault).unwrap();
+
+    setup.engine.send(Command::Convert(id.clone()));
+
+    let events = until_refused(&setup.events);
+    let missing = events.iter().any(|e| {
+        matches!(e, Event::VaultChecked { id: i, vault, found: false }
+            if *i == id && *vault == setup.vault)
+    });
+    assert!(missing, "{events:?}");
+    let refused = events
+        .iter()
+        .any(|e| matches!(e, Event::Failed(m) if m == "Find the vault folder first."));
+    assert!(refused, "{events:?}");
+    let started = events
+        .iter()
+        .any(|e| matches!(e, Event::ConversionStarted(_)));
+    assert!(!started, "a refused Convert never shows as converting");
+
+    // Plugged back in: the refused one holds no conversion, so the next Convert goes ahead.
+    std::fs::create_dir(&setup.vault).unwrap();
+    let (_, converted, message) = convert(&setup, &id);
+    assert!(converted, "{message}");
+}
+
+#[test]
+fn a_gone_vault_is_the_reason_given_before_a_missing_book() {
+    let address = serve_game_data();
+    let setup = setup(&address);
+    let id = setup.engine.profiles()[0].id.clone();
+    choose(&setup, &id, &[]);
+    wait(&setup.events, |e| matches!(e, Event::ProfileSaved(_)));
+    std::fs::remove_dir(&setup.vault).unwrap();
+
+    setup.engine.send(Command::Convert(id.clone()));
+
+    let mut events = until_refused(&setup.events);
+    assert!(
+        matches!(events.pop(), Some(Event::Failed(m)) if m == "Find the vault folder first."),
+        "{events:?}"
+    );
+    let missing = events
+        .iter()
+        .any(|e| matches!(e, Event::VaultChecked { found: false, .. }));
+    assert!(missing, "{events:?}");
 }
 
 #[test]
@@ -1641,4 +1729,135 @@ fn two_pictures_sharing_a_name_are_both_left_out_with_a_warning_naming_it() {
         .iter()
         .filter(|w| w.text.contains("wowaz/a.webp"));
     assert_eq!(named.count(), 1, "{:?}", run.warnings);
+}
+
+/// A homebrew file that cannot be read until the test writes into it stands in for a picture
+/// search through a large folder: Convert returns while it runs, and a cancel meanwhile stops the
+/// conversion before the converter starts, leaving the vault as it was.
+#[cfg(unix)]
+#[test]
+fn convert_returns_while_the_homebrew_picture_search_runs_and_a_cancel_stops_it() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let address = serve_game_data();
+    let setup = setup(&address);
+    fill(&setup.vault);
+    let before = files(&setup.vault);
+    let brew = brew_with_pictures(&setup, &["wowaz/a.webp"]);
+    let id = with_homebrew(&setup, &[&brew], &[]);
+    // A named pipe: each read of it waits until something writes into it.
+    std::fs::remove_file(&brew).unwrap();
+    let made = std::process::Command::new("mkfifo")
+        .arg(&brew)
+        .status()
+        .unwrap();
+    assert!(made.success());
+
+    let engine = std::sync::Arc::new(setup.engine);
+    let (returned, sent) = std::sync::mpsc::channel();
+    let (sender, convert_id) = (engine.clone(), id.clone());
+    std::thread::spawn(move || {
+        sender.send(Command::Convert(convert_id));
+        let _ = returned.send(());
+    });
+    sent.recv_timeout(Duration::from_secs(30))
+        .expect("Convert waited for the homebrew file to be read");
+    wait(&setup.events, |e| matches!(e, Event::ConversionStarted(_)));
+    engine.send(Command::CancelConversion(id.clone()));
+    // Now let every read of the homebrew file through, until the conversion has ended.
+    let done = std::sync::Arc::new(AtomicBool::new(false));
+    let (writing, pipe) = (done.clone(), brew.clone());
+    let writer = std::thread::spawn(move || {
+        while !writing.load(Ordering::SeqCst) {
+            // A reader closing as this opens it breaks the pipe; the next read gets the next write.
+            let _ = std::fs::write(&pipe, b"{}");
+        }
+    });
+    let mut lines = Vec::new();
+    let ended = loop {
+        match wait(&setup.events, |e| {
+            matches!(
+                e,
+                Event::ConversionLog { .. } | Event::ConversionEnded { .. }
+            )
+        }) {
+            Event::ConversionLog { line, .. } => lines.push(line),
+            ended => break ended,
+        }
+    };
+    done.store(true, Ordering::SeqCst);
+    // Opened both ways it never waits, and frees the writer waiting for a reader.
+    let freed = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&brew)
+        .unwrap();
+    writer.join().unwrap();
+    drop(freed);
+
+    let Event::ConversionEnded {
+        converted, message, ..
+    } = ended
+    else {
+        unreachable!()
+    };
+    assert!(!converted);
+    assert_eq!(
+        message,
+        "Conversion cancelled, so your vault was not changed."
+    );
+    // The converter never started, so it printed nothing.
+    assert_eq!(lines, Vec::<String>::new());
+    assert_eq!(files(&setup.vault), before);
+}
+
+/// A converter that cannot start ends the conversion it was started for, leaving the vault as it
+/// was, and the next Convert is not refused as one already running.
+#[test]
+fn a_converter_that_cannot_start_ends_the_conversion_and_leaves_the_vault_as_it_was() {
+    let address = serve_game_data();
+    let missing = tempfile::tempdir().unwrap().path().join("no-converter");
+    let setup = setup_with(&address, missing);
+    fill(&setup.vault);
+    let before = files(&setup.vault);
+    let id = setup.engine.profiles()[0].id.clone();
+
+    for _ in 0..2 {
+        let (lines, converted, message) = convert(&setup, &id);
+
+        assert!(!converted);
+        assert!(
+            message.starts_with("Could not start the converter"),
+            "{message}"
+        );
+        assert_eq!(lines, Vec::<String>::new());
+        assert_eq!(files(&setup.vault), before);
+    }
+}
+
+#[test]
+fn the_warning_for_a_picture_two_files_share_leads_the_log_beside_the_pictures_found() {
+    let address = serve_game_data();
+    let setup = setup(&address);
+    let brew = brew_with_pictures(&setup, &["wowaz/a.webp", "wowaz/b.webp"]);
+    let a = picture(&setup, "art/a.webp");
+    picture(&setup, "old/b.webp");
+    picture(&setup, "new/b.webp");
+    let id = with_homebrew(&setup, &[&brew], &[]);
+
+    let (lines, converted, message) = convert(&setup, &id);
+
+    assert!(converted, "{message}");
+    let given: Vec<(String, PathBuf)> = fallbacks(&lines)
+        .into_iter()
+        .map(|(k, p)| (k, std::fs::canonicalize(p).unwrap()))
+        .collect();
+    assert_eq!(
+        given,
+        [(
+            "wowaz/a.webp".to_owned(),
+            std::fs::canonicalize(&a).unwrap()
+        )]
+    );
+    assert!(lines[0].contains("wowaz/b.webp"), "{lines:?}");
+    assert_eq!(setup.engine.last_run(&id).unwrap().homebrew, 1);
 }

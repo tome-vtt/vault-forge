@@ -10,8 +10,9 @@ use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
-use crate::game_data::{GameData, Kind};
+use crate::game_data::{self, GameData, Kind};
 use crate::last_run::{self, LastRuns};
+use crate::profile_files;
 use crate::profiles::{Profiles, vault_folder};
 use crate::{ConvertedNotes, Event, Fix, LastRun, Profile, converter, holding_folder};
 
@@ -25,7 +26,8 @@ pub(crate) struct Conversion {
 struct Running {
     id: String,
     cancelled: bool,
-    /// Taken by the worker once the converter's output ends.
+    /// Set by the worker once the homebrew pictures are found and the converter starts, and taken
+    /// by it once the converter's output ends.
     child: Option<Child>,
 }
 
@@ -52,6 +54,10 @@ impl Conversion {
     /// title unticked, and its game data's `data` folder,
     /// unless [`Profile::blocker`] refuses it: one conversion at a time across the app, no
     /// download running, the vault folder there, game data downloaded and a book chosen.
+    /// The vault folder is looked for and the holding folder made on the conversion's worker
+    /// thread, which sends [`Event::ConversionStarted`] once it is made, or a `Failed` refusal;
+    /// the homebrew pictures are searched for there too, before the converter starts. A converter
+    /// that cannot start ends the conversion with no last run.
     pub(crate) fn start(
         &self,
         profiles: &mut Profiles,
@@ -65,11 +71,23 @@ impl Conversion {
         let downloading = p.downloads().iter().any(|(a, _)| game_data.is_running(a))
             || game_data.is_stopping(&p.images_address);
         let converting = running.as_ref().map(|r| r.id.as_str());
-        // On this thread, as the holding folder made next is: an unplugged network drive can
-        // hold the Engine here until the system gives up on it.
-        let vault_found = p.vault.is_dir();
-        if let Some(reason) = p.blocker(data.is_some(), downloading, vault_found, converting) {
-            return Err(reason.into());
+        // The vault is only looked for off this thread: an unplugged network drive can hold a look
+        // until the system gives up on it.
+        let reason = |vault_found| p.blocker(data.is_some(), downloading, vault_found, converting);
+        match (reason(false), reason(true)) {
+            // A reason that comes before the vault's is given at once.
+            (Some(first), _) if first != crate::FIND_THE_VAULT => return Err(first.into()),
+            // One that comes after it waits for the vault's own answer.
+            (_, Some(later)) => {
+                let (profile, events) = (p.clone(), self.events.clone());
+                std::thread::spawn(move || {
+                    let gone = vault_gone(&profile, &events);
+                    let message = if gone { crate::FIND_THE_VAULT } else { later };
+                    let _ = events.send(Event::Failed(message.into()));
+                });
+                return Ok(());
+            }
+            (_, None) => {}
         }
         let data = data.unwrap_or_default();
         let images = p
@@ -80,61 +98,92 @@ impl Conversion {
         profiles.refresh_config(id, images.as_deref())?;
         let profile = profiles.get(id)?;
         let checked = checked_folders(profile)?;
-        if holding_folder::holds_old_folders(&profile.vault) {
-            return Err(format!(
-                "Could not make the holding folder in the vault: {} still holds old notes that \
-                 could not be put back; move them back into the vault first",
-                profile.vault.join(holding_folder::NAME).display()
-            ));
-        }
-        let holding = holding_folder::create(&profile.vault)
-            .map_err(|e| format!("Could not make the holding folder in the vault: {e}"))?;
-        // Probed only now: the holding folder is the one entry sure to be on the vault's own disk.
-        let folders = replaced(checked, case_blind([holding.clone()]));
-        // Beside the notes, so it goes with the holding folder; the converter reads a relative
-        // homebrew path from its working folder, not the config's.
-        let config = holding.join(CONVERSION_CONFIG);
-        let (homebrew, picture_warnings) = profiles
-            .write_conversion_config(id, &config, &folders)
-            .inspect_err(|_| {
-                let _ = holding_folder::discard(&holding);
-            })?;
-        let started = converter::start(&self.converter, &config, profile.rules, &data, &holding);
-        let (child, lines) = started.map_err(|e| {
-            let _ = holding_folder::discard(&holding);
-            format!("Could not start the converter: {e}")
-        })?;
+        let file = profiles.conversion_config(id)?;
+        let profile = profile.clone();
         let id = profile.id.clone();
         let (started, clock) = (SystemTime::now(), Instant::now());
         let books = profile.book_count();
+        // Held from now, so a second Convert is refused while the worker looks at the vault.
         *running = Some(Running {
             id: id.clone(),
             cancelled: false,
-            child: Some(child),
-        });
-        let _ = self.events.send(Event::ConversionStarted(id.clone()));
-        let (stop, stopped) = channel::<()>();
-        let (events, poll_id) = (self.events.clone(), id.clone());
-        let (poll_holding, poll_folders) = (holding.clone(), folders.clone());
-        // ponytail: counts every note once a second; count from the log if large conversions lag.
-        let poller = std::thread::spawn(move || {
-            let mut last = Vec::new();
-            while let Err(RecvTimeoutError::Timeout) = stopped.recv_timeout(Duration::from_secs(1))
-            {
-                let written = by_name(&written(&poll_holding, &poll_folders));
-                if written != last {
-                    let id = poll_id.clone();
-                    let _ = events.send(Event::ConversionProgress {
-                        id,
-                        written: written.clone(),
-                    });
-                    last = written;
-                }
-            }
+            child: None,
         });
         let (events, running) = (self.events.clone(), self.running.clone());
-        let (vault, last_runs) = (profile.vault.clone(), self.last_runs.clone());
+        let (program, last_runs) = (self.converter.clone(), self.last_runs.clone());
+        // The vault's disk and the picture search, which walks every folder below each homebrew
+        // file, are only touched here, off the caller's thread; the converter starts once they end.
         std::thread::spawn(move || {
+            let holding = match make_holding_folder(&profile, &events) {
+                Ok(holding) => holding,
+                Err(message) => {
+                    // Cleared before the refusal is reported, so a Convert straight after it runs.
+                    *running.lock().unwrap() = None;
+                    let _ = events.send(Event::Failed(message));
+                    return;
+                }
+            };
+            // Probed only now: the holding folder is the one entry sure to be on the vault's own
+            // disk. With nothing to tell, it goes by the platform.
+            let case_blind = case_blind([holding.clone()]).unwrap_or(cfg!(windows));
+            let folders = replaced(checked, case_blind);
+            let _ = events.send(Event::ConversionStarted(id.clone()));
+            let homebrew = profile.homebrew_to_convert();
+            let (pictures, picture_warnings) =
+                game_data::homebrew_pictures(&homebrew, &profile.vault, &folders);
+            // Beside the notes, so it goes with the holding folder; the converter reads a relative
+            // homebrew path from its working folder, not the config's.
+            let config = holding.join(CONVERSION_CONFIG);
+            // Under the lock, so a cancel during the search stops the converter before it starts.
+            let lines = match running.lock().unwrap().as_mut().filter(|r| !r.cancelled) {
+                None => Err(CANCELLED.to_owned()),
+                Some(run) => {
+                    profile_files::write_with_homebrew(file, &homebrew, &pictures, &config)
+                        .map_err(|e| format!("Could not write the converter's settings: {e}"))
+                        .and_then(|()| {
+                            converter::start(&program, &config, profile.rules, &data, &holding)
+                                .map_err(|e| format!("Could not start the converter: {e}"))
+                        })
+                        .map(|(child, lines)| {
+                            run.child = Some(child);
+                            lines
+                        })
+                }
+            };
+            // A converter that never started leaves no last run, as a cancel does.
+            let lines = match lines {
+                Ok(lines) => lines,
+                Err(message) => {
+                    let _ = holding_folder::discard(&holding);
+                    *running.lock().unwrap() = None;
+                    let _ = events.send(Event::ConversionEnded {
+                        id,
+                        converted: false,
+                        message,
+                    });
+                    return;
+                }
+            };
+            let (stop, stopped) = channel::<()>();
+            let (poll_events, poll_id) = (events.clone(), id.clone());
+            let (poll_holding, poll_folders) = (holding.clone(), folders.clone());
+            // ponytail: counts every note once a second; count from the log if large conversions lag.
+            let poller = std::thread::spawn(move || {
+                let mut last = Vec::new();
+                while let Err(RecvTimeoutError::Timeout) =
+                    stopped.recv_timeout(Duration::from_secs(1))
+                {
+                    let written = by_name(&written(&poll_holding, &poll_folders));
+                    if written != last {
+                        let id = poll_id.clone();
+                        let _ = poll_events.send(Event::ConversionProgress {
+                            id,
+                            written: written.clone(),
+                        });
+                        last = written;
+                    }
+                }
+            });
             let mut log = Vec::new();
             // The Engine's own warnings lead the log, so the run lists them with the converter's.
             for line in picture_warnings.into_iter().chain(lines) {
@@ -157,7 +206,7 @@ impl Conversion {
                 .unwrap()
                 .as_ref()
                 .is_some_and(|r| r.cancelled);
-            let swap = || holding_folder::swap(&holding, &vault, &folders);
+            let swap = || holding_folder::swap(&holding, &profile.vault, &folders);
             let (converted, mut message, fix, keep) = ended(code, cancelled, &holding, swap);
             if !keep {
                 let _ = holding_folder::discard(&holding);
@@ -172,7 +221,7 @@ impl Conversion {
                     message: message.clone(),
                     fix,
                     books,
-                    homebrew,
+                    homebrew: homebrew.len(),
                     folders: notes,
                     warnings: last_run::warnings(&log),
                     log,
@@ -212,6 +261,37 @@ impl Drop for Conversion {
             self.cancel(&id);
         }
     }
+}
+
+/// Whether the profile's vault folder is gone, as on a drive unplugged after the profile opened;
+/// a gone one is reported with [`Event::VaultChecked`].
+fn vault_gone(profile: &Profile, events: &Sender<Event>) -> bool {
+    let gone = !profile.vault.is_dir();
+    if gone {
+        let _ = events.send(Event::VaultChecked {
+            id: profile.id.clone(),
+            vault: profile.vault.clone(),
+            found: false,
+        });
+    }
+    gone
+}
+
+/// Makes the conversion's holding folder in the profile's vault, or says why not.
+fn make_holding_folder(profile: &Profile, events: &Sender<Event>) -> Result<PathBuf, String> {
+    let vault = &profile.vault;
+    if vault_gone(profile, events) {
+        return Err(crate::FIND_THE_VAULT.into());
+    }
+    if holding_folder::holds_old_folders(vault) {
+        return Err(format!(
+            "Could not make the holding folder in the vault: {} still holds old notes that \
+             could not be put back; move them back into the vault first",
+            vault.join(holding_folder::NAME).display()
+        ));
+    }
+    holding_folder::create(vault)
+        .map_err(|e| format!("Could not make the holding folder in the vault: {e}"))
 }
 
 /// The converter config a conversion runs from, in the holding folder.
@@ -310,8 +390,8 @@ fn replaced([compendium, rules]: [String; 2], case_blind: bool) -> Vec<String> {
 /// Whether the disk holding `entries`, existing entries listed by their own names, ignores letter
 /// case in names, as most Windows disks do and a FAT, exFAT or NTFS disk does under
 /// Linux: the first entry whose name has letters is found under its name in other letter case,
-/// which is not listed as an entry of its own. With nothing to try, it goes by the platform.
-fn case_blind(entries: impl IntoIterator<Item = PathBuf>) -> bool {
+/// which is not listed as an entry of its own. `None` when no entry tells.
+fn case_blind(entries: impl IntoIterator<Item = PathBuf>) -> Option<bool> {
     let probe = |path: PathBuf| {
         let name = path.file_name()?.to_str()?;
         let other = match name.to_ascii_lowercase() {
@@ -329,8 +409,7 @@ fn case_blind(entries: impl IntoIterator<Item = PathBuf>) -> bool {
             .any(|e| e.file_name() == other.as_str());
         Some(!listed && fs::symlink_metadata(parent.join(other)).is_ok())
     };
-    let found = entries.into_iter().find_map(probe);
-    found.unwrap_or(cfg!(windows))
+    entries.into_iter().find_map(probe)
 }
 
 /// The notes in the holding folder's `folders` so far, by vault folder (`compendium/bestiary`);
@@ -385,15 +464,15 @@ fn walk(dir: &Path, notes: &mut usize, newest: &mut SystemTime) {
 }
 
 /// The notes the profile's compendium and rules folders hold in the vault; `None` when they hold
-/// none.
-// ponytail: walks the folders on the caller's thread; move it to a worker if a vault of many
-// thousand notes makes Convert pause.
+/// none. It walks the folders, so the Engine runs it on a worker thread.
 pub(crate) fn converted_notes(profile: &Profile) -> Option<ConvertedNotes> {
     let checked = checked_folders(profile).ok()?;
     // With no holding folder between conversions, the vault's own entries are probed.
     // ponytail: a disk mounted inside the vault is not probed; only the note count is at stake.
     let entries = fs::read_dir(&profile.vault).into_iter().flatten().flatten();
-    let folders = replaced(checked, case_blind(entries.map(|e| e.path())));
+    // With nothing to tell, it goes by the platform.
+    let case_blind = case_blind(entries.map(|e| e.path())).unwrap_or(cfg!(windows));
+    let folders = replaced(checked, case_blind);
     let (mut notes, mut written) = (0, SystemTime::UNIX_EPOCH);
     for folder in &folders {
         walk(&profile.vault.join(folder), &mut notes, &mut written);
@@ -426,8 +505,8 @@ mod tests {
         // A vault not made yet: its holding folder is made, then probed.
         let holding = holding_folder::create(&dir.path().join("New vault")).unwrap();
 
-        // The runners' own disks: case-blind on Windows, case-sensitive on Linux.
-        assert_eq!(case_blind([holding]), cfg!(windows));
+        // Learnt from the disk itself, whichever way it names folders, not guessed.
+        assert!(case_blind([holding]).is_some());
     }
 
     #[test]

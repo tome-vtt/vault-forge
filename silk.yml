@@ -50,6 +50,12 @@ gate:
       - cargo fmt --check
       - cargo clippy --all-targets -- -D warnings
       - cargo test
+  # The scan stays last: Spider reads its findings line to pass advisories the base already has (pipeline-config § 3.15c).
+  - name: dependencies
+    paths: ["Cargo.lock", "**/Cargo.toml"]
+    run:
+      - node --test scripts/dependency-scan.test.mjs
+      - node scripts/dependency-scan.mjs
 
 stages:
   - name: revision

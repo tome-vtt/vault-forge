@@ -401,7 +401,9 @@ fn switching_images_off_mid_download_stops_it_and_leaves_no_partial_folder() {
     );
     // The Engine's own refusal ends too, once the download has stopped.
     engine.send(Command::Convert(saved.id.clone()));
-    let refused = events.try_iter().find_map(|e| match e {
+    // Given once the vault is looked for, off the caller's thread.
+    let mut answers = std::iter::from_fn(|| events.recv_timeout(Duration::from_secs(30)).ok());
+    let refused = answers.find_map(|e| match e {
         Event::Failed(message) => Some(message),
         _ => None,
     });
@@ -501,7 +503,9 @@ fn another_profiles_cancelled_images_download_does_not_hold_back_convert() {
     engine.send(Command::CancelDownload(thursday.id));
     engine.send(Command::Convert(sunday.id));
 
-    let refused = events.try_iter().find_map(|e| match e {
+    // Given once the vault is looked for, off the caller's thread.
+    let mut answers = std::iter::from_fn(|| events.recv_timeout(Duration::from_secs(30)).ok());
+    let refused = answers.find_map(|e| match e {
         Event::Failed(message) => Some(message),
         _ => None,
     });
