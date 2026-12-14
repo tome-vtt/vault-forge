@@ -102,7 +102,8 @@ impl Conversion {
         let holding = holding_folder::create(&profile.vault)
             .map_err(|e| format!("Could not make the holding folder in the vault: {e}"))?;
         // Probed only now: the holding folder is the one entry sure to be on the vault's own disk.
-        let folders = replaced(checked, case_blind([holding.clone()]));
+        let case_blind = case_blind([holding.clone()]).unwrap_or(cfg!(windows));
+        let folders = replaced(checked, case_blind);
         let file = profiles.conversion_config(id).inspect_err(|_| {
             let _ = holding_folder::discard(&holding);
         })?;
@@ -352,8 +353,8 @@ fn replaced([compendium, rules]: [String; 2], case_blind: bool) -> Vec<String> {
 /// Whether the disk holding `entries`, existing entries listed by their own names, ignores letter
 /// case in names, as most Windows disks do and a FAT, exFAT or NTFS disk does under
 /// Linux: the first entry whose name has letters is found under its name in other letter case,
-/// which is not listed as an entry of its own. With nothing to try, it goes by the platform.
-fn case_blind(entries: impl IntoIterator<Item = PathBuf>) -> bool {
+/// which is not listed as an entry of its own. `None` when no entry tells.
+fn case_blind(entries: impl IntoIterator<Item = PathBuf>) -> Option<bool> {
     let probe = |path: PathBuf| {
         let name = path.file_name()?.to_str()?;
         let other = match name.to_ascii_lowercase() {
@@ -371,8 +372,7 @@ fn case_blind(entries: impl IntoIterator<Item = PathBuf>) -> bool {
             .any(|e| e.file_name() == other.as_str());
         Some(!listed && fs::symlink_metadata(parent.join(other)).is_ok())
     };
-    let found = entries.into_iter().find_map(probe);
-    found.unwrap_or(cfg!(windows))
+    entries.into_iter().find_map(probe)
 }
 
 /// The notes in the holding folder's `folders` so far, by vault folder (`compendium/bestiary`);
@@ -435,7 +435,9 @@ pub(crate) fn converted_notes(profile: &Profile) -> Option<ConvertedNotes> {
     // With no holding folder between conversions, the vault's own entries are probed.
     // ponytail: a disk mounted inside the vault is not probed; only the note count is at stake.
     let entries = fs::read_dir(&profile.vault).into_iter().flatten().flatten();
-    let folders = replaced(checked, case_blind(entries.map(|e| e.path())));
+    // With nothing to tell, it goes by the platform.
+    let case_blind = case_blind(entries.map(|e| e.path())).unwrap_or(cfg!(windows));
+    let folders = replaced(checked, case_blind);
     let (mut notes, mut written) = (0, SystemTime::UNIX_EPOCH);
     for folder in &folders {
         walk(&profile.vault.join(folder), &mut notes, &mut written);
@@ -468,8 +470,8 @@ mod tests {
         // A vault not made yet: its holding folder is made, then probed.
         let holding = holding_folder::create(&dir.path().join("New vault")).unwrap();
 
-        // The runners' own disks: case-blind on Windows, case-sensitive on Linux.
-        assert_eq!(case_blind([holding]), cfg!(windows));
+        // Learnt from the disk itself, whichever way it names folders, not guessed.
+        assert!(case_blind([holding]).is_some());
     }
 
     #[test]
