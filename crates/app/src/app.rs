@@ -1,13 +1,14 @@
 //! The screens: the sidebar, New profile, the profile view, Obsidian setup and About. They only
 //! ask the Engine.
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::sync::mpsc::Receiver;
 use std::time::{Instant, SystemTime};
 
 use eframe::egui;
 use vault_forge_engine::{
     Appearance, CONVERTER_VERSION, Command, ConvertedNotes, DataState, Engine, Event, Fix, LastRun,
-    Profile, Rules, VERSION, is_valid_name,
+    Paths, Profile, Rules, VERSION, is_valid_name,
 };
 
 use crate::books::BooksSection;
@@ -66,6 +67,9 @@ pub struct App {
     screen: Screen,
     new_profile: NewProfile,
     dialog: Option<Dialog>,
+    /// The profile whose Convert waits for the Engine's answer on its converted notes, with the
+    /// vault and folders it was pressed for.
+    convert_asked: Option<(String, (PathBuf, Paths))>,
     error: Option<String>,
     /// The latest state of each download address, from the Engine's events.
     data: HashMap<String, DataState>,
@@ -139,6 +143,7 @@ impl App {
             screen,
             new_profile: NewProfile::default(),
             dialog: None,
+            convert_asked: None,
             error: None,
             data: HashMap::new(),
             game_data: None,
@@ -259,8 +264,43 @@ impl App {
                     self.running = None;
                     self.ended = Some((id, converted, message));
                     self.last_run = None;
+                    // Asked again; the notes shown stay until the answer comes.
                     if let Some(setup) = &mut self.setup {
-                        setup.notes = None;
+                        setup.asked = None;
+                    }
+                }
+                Event::ConvertedNotesFound {
+                    id,
+                    vault,
+                    paths,
+                    notes,
+                } => {
+                    let read_for = (vault, paths);
+                    if let Some(setup) = self.setup.as_mut()
+                        && setup.asked.as_ref() == Some(&read_for)
+                    {
+                        setup.notes = Some((read_for.clone(), notes.clone()));
+                    }
+                    let Some(asked) = self.convert_asked.take_if(|(asked, _)| *asked == id) else {
+                        continue;
+                    };
+                    let profiles = self.engine.profiles().into_iter();
+                    let now = profiles
+                        .filter(|p| p.id == id)
+                        .map(|p| (p.vault, p.config.paths))
+                        .next();
+                    // A press is dropped once its profile leaves the vault or folders it was for.
+                    if now.as_ref() != Some(&asked.1) {
+                        continue;
+                    }
+                    if asked.1 != read_for {
+                        // An older answer, for a vault or folders the profile has since left.
+                        self.convert_asked = Some(asked);
+                        continue;
+                    }
+                    match notes {
+                        Some(notes) => self.dialog = Some(Dialog::Replace { id, notes }),
+                        None => self.engine.send(Command::Convert(id)),
                     }
                 }
                 Event::NewerRelease {
@@ -839,14 +879,14 @@ impl App {
         }
     }
 
-    /// Converts at once, or first asks to replace the notes an earlier conversion left.
+    /// Asks the Engine for the notes an earlier conversion left; its answer converts at once, or
+    /// first asks to replace them.
     fn convert(&mut self, profile: &Profile) {
         self.error = None;
+        let pressed_for = (profile.vault.clone(), profile.config.paths.clone());
+        self.convert_asked = Some((profile.id.clone(), pressed_for));
         let id = profile.id.clone();
-        match self.engine.converted_notes(&id) {
-            Some(notes) => self.dialog = Some(Dialog::Replace { id, notes }),
-            None => self.engine.send(Command::Convert(id)),
-        }
+        self.engine.send(Command::FindConvertedNotes(id));
     }
 
     fn profile_file(&mut self, ui: &mut egui::Ui, profile: &Profile) {
@@ -1489,16 +1529,38 @@ mod tests {
             .is_disabled()
     }
 
-    /// Whether the Engine was sent Convert: the test's Engine has no game data of its own, so it
-    /// refuses every Convert one of these ways.
-    fn convert_sent(heard: &Receiver<Event>) -> bool {
+    /// Whether the Engine was sent Convert, waiting up to `within` for its answer: the test's
+    /// Engine has no game data of its own, so it refuses every Convert one of these ways, the
+    /// later one from a worker thread once it has looked for the vault.
+    fn convert_sent(heard: &Receiver<Event>, within: Duration) -> bool {
         let refusals = [
             "Find the vault folder first.",
             "Fix the game data address first.",
         ];
-        heard
-            .try_iter()
-            .any(|e| matches!(&e, Event::Failed(m) if refusals.contains(&m.as_str())))
+        let deadline = Instant::now() + within;
+        std::iter::from_fn(|| {
+            heard
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .ok()
+        })
+        .any(|e| matches!(&e, Event::Failed(m) if refusals.contains(&m.as_str())))
+    }
+
+    /// Long enough for a refusal the Engine sends to arrive, so its absence means none was sent.
+    const NO_REFUSAL: Duration = Duration::from_secs(2);
+    /// Ample time for a refusal the Engine sends to arrive.
+    const REFUSAL: Duration = Duration::from_secs(30);
+
+    /// Passes the Engine's events on to the app up to its answer on converted notes, as `wanted`.
+    fn forward_notes(
+        heard: &Receiver<Event>,
+        events: &Sender<Event>,
+        wanted: impl Fn(&std::path::Path, Option<&ConvertedNotes>) -> bool,
+    ) {
+        forward(heard, events, |e| {
+            matches!(e, Event::ConvertedNotesFound { vault, notes, .. }
+                if wanted(vault, notes.as_ref()))
+        });
     }
 
     /// Chooses the first of `five_books` and saves the profile, as ticking it would.
@@ -1745,6 +1807,9 @@ mod tests {
         std::fs::remove_dir(dir.path().join("vault")).unwrap();
         harness.get_by_label("Convert 1 book").click();
         harness.run();
+        // No converted notes in a gone vault, so Convert follows the answer.
+        forward_notes(&heard, &events, |_, notes| notes.is_none());
+        harness.run();
         forward(&heard, &events, |e| {
             matches!(e, Event::VaultChecked { found: false, .. })
         });
@@ -1893,12 +1958,22 @@ mod tests {
 
         harness.get_by_label("Convert 1 book").click();
         harness.run();
+        // The vault is looked at off the screen's thread: nothing is asked until it answers.
+        assert!(
+            harness
+                .query_by_label("Replace the converted notes?")
+                .is_none()
+        );
+        forward_notes(&heard, &events, |_, notes| notes.is_some());
+        // The Engine's own game data, forwarded with it, has none.
+        game_data(&events, ready());
+        harness.run();
         harness.get_by_label("Replace the converted notes?");
         harness.get_by_label_contains("This vault has 1 notes from the conversion on ");
         harness.get_by_label("compendium/");
         harness.get_by_label("rules/");
         harness.get_by_label("Notes anywhere else in the vault are not touched.");
-        assert!(!convert_sent(&heard), "not before the answer");
+        assert!(!convert_sent(&heard, NO_REFUSAL), "not before the answer");
 
         harness.get_by_label("Cancel").click();
         harness.run();
@@ -1907,9 +1982,11 @@ mod tests {
                 .query_by_label("Replace the converted notes?")
                 .is_none()
         );
-        assert!(!convert_sent(&heard), "Cancel converts nothing");
+        assert!(!convert_sent(&heard, NO_REFUSAL), "Cancel converts nothing");
 
         harness.get_by_label("Convert 1 book").click();
+        harness.run();
+        forward_notes(&heard, &events, |_, notes| notes.is_some());
         harness.run();
         harness.get_by_label("Replace and convert").click();
         harness.run();
@@ -1918,13 +1995,13 @@ mod tests {
                 .query_by_label("Replace the converted notes?")
                 .is_none()
         );
-        assert!(convert_sent(&heard));
+        assert!(convert_sent(&heard, REFUSAL));
     }
 
     #[test]
     fn the_vault_folder_says_whether_the_vault_has_converted_notes_as_the_demo() {
         let dir = tempfile::tempdir().unwrap();
-        let (mut harness, events) = harness_on_profile(dir.path(), 1280.0);
+        let (mut harness, events, heard) = harness_on_profile_heard(dir.path(), 1280.0);
         let vault = dir.path().join("vault");
         let profile = harness.state().engine.profiles().remove(0);
         let send = |harness: &Harness<'_, App>, vault: std::path::PathBuf| {
@@ -1935,6 +2012,10 @@ mod tests {
             harness.state().engine.send(Command::SaveProfile(profile));
         };
         send(&harness, vault.clone());
+        harness.run();
+        // Read off the screen's thread: nothing shows until the Engine answers.
+        assert!(harness.query_by_label("Empty").is_none());
+        forward_notes(&heard, &events, |at, _| at == vault);
         harness.run();
         harness.get_by_label("Empty");
         harness.get_by_label("No converted notes in this vault yet.");
@@ -1953,13 +2034,18 @@ mod tests {
         };
         events.send(ended).unwrap();
         harness.run();
+        forward_notes(&heard, &events, |_, notes| notes.is_some());
+        harness.run();
         harness.get_by_label("Has notes");
         harness
             .get_by_label("1,001 notes from the last conversion. Converting again replaces them.");
         assert!(harness.query_by_label("Empty").is_none());
 
         // So is another vault.
-        send(&harness, dir.path().join("other"));
+        let other = dir.path().join("other");
+        send(&harness, other.clone());
+        harness.run();
+        forward_notes(&heard, &events, |at, _| at == other);
         harness.run();
         harness.get_by_label("Empty");
         assert!(harness.query_by_label("Has notes").is_none());
@@ -1999,6 +2085,65 @@ mod tests {
     }
 
     #[test]
+    fn a_convert_whose_vault_changes_before_the_answer_converts_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let other = dir.path().join("other");
+        std::fs::create_dir_all(other.join("compendium")).unwrap();
+        std::fs::write(other.join("compendium/old.md"), "old").unwrap();
+        let (mut harness, events, heard) = harness_on_profile_heard(dir.path(), 1280.0);
+        choose_a_book(&harness);
+        game_data(&events, ready());
+        harness.run();
+
+        harness.get_by_label("Convert 1 book").click();
+        harness.run();
+        let profile = harness.state().engine.profiles().remove(0);
+        let profile = Profile {
+            vault: other.clone(),
+            ..profile
+        };
+        harness.state().engine.send(Command::SaveProfile(profile));
+        harness.run();
+        // The old vault's answer, then the Vault section's own for the new one.
+        forward_notes(&heard, &events, |at, _| at == other);
+        harness.run();
+
+        assert!(
+            harness
+                .query_by_label("Replace the converted notes?")
+                .is_none()
+        );
+        assert!(!convert_sent(&heard, NO_REFUSAL));
+    }
+
+    #[test]
+    fn a_convert_waits_past_a_late_answer_for_the_vault_the_profile_left() {
+        let dir = tempfile::tempdir().unwrap();
+        let other = dir.path().join("other");
+        std::fs::create_dir_all(other.join("compendium")).unwrap();
+        std::fs::write(other.join("compendium/old.md"), "old").unwrap();
+        let (mut harness, events, heard) = harness_on_profile_heard(dir.path(), 1280.0);
+        choose_a_book(&harness);
+        let profile = harness.state().engine.profiles().remove(0);
+        let profile = Profile {
+            vault: other.clone(),
+            ..profile
+        };
+        harness.state().engine.send(Command::SaveProfile(profile));
+        game_data(&events, ready());
+        harness.run();
+
+        harness.get_by_label("Convert 1 book").click();
+        harness.run();
+        // The first vault's empty answer arrives late, before the new vault's.
+        forward_notes(&heard, &events, |at, _| at == other);
+        harness.run();
+
+        harness.get_by_label("Replace the converted notes?");
+        assert!(!convert_sent(&heard, NO_REFUSAL));
+    }
+
+    #[test]
     fn a_vault_with_no_converted_notes_converts_without_asking() {
         let dir = tempfile::tempdir().unwrap();
         let (mut harness, events, heard) = harness_on_profile_heard(dir.path(), 1280.0);
@@ -2008,13 +2153,15 @@ mod tests {
 
         harness.get_by_label("Convert 1 book").click();
         harness.run();
+        forward_notes(&heard, &events, |_, _| true);
+        harness.run();
 
         assert!(
             harness
                 .query_by_label("Replace the converted notes?")
                 .is_none()
         );
-        assert!(convert_sent(&heard));
+        assert!(convert_sent(&heard, REFUSAL));
     }
 
     #[test]
