@@ -118,7 +118,10 @@ fn a_manifest_without_exactly_one_version_line_is_refused_and_left_unchanged() {
         let (output, manifest, github_env, _) = stamp_manifest("v1.2.3", &cargo_toml);
         assert!(!output.status.success(), "stamped:\n{cargo_toml}");
         let said = String::from_utf8_lossy(&output.stderr);
-        assert!(said.contains("Expected one workspace version line"), "{said}");
+        assert!(
+            said.contains("Expected one workspace version line"),
+            "{said}"
+        );
         assert_eq!(manifest, cargo_toml);
         assert_eq!(github_env, "");
     }
@@ -169,6 +172,9 @@ fn the_real_workspace_resolves_at_the_stamped_version() {
     assert!(metadata.status.success(), "{metadata:?}");
     let json = String::from_utf8(metadata.stdout).unwrap();
     for name in ["vault-forge", "vault-forge-engine", "vault-forge-bundle"] {
-        assert!(json.contains(&format!("#{name}@9.8.7\"")), "{name} is not at 9.8.7");
+        assert!(
+            json.contains(&format!("#{name}@9.8.7\"")),
+            "{name} is not at 9.8.7"
+        );
     }
 }
