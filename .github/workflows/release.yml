@@ -1,8 +1,9 @@
 name: Release
 
-# Builds, signs and publishes the Windows installer on a vX.Y.Z tag (VF-S2-T11). Silk Setup and
-# Azure Artifact Signing are both Windows-only, so this runs on windows-latest. A tag with a
-# suffix, such as v0.2.0-rc.1, publishes a pre-release.
+# Builds, signs and publishes the Windows installer on a vX.Y.Z tag (VF-S2-T11), with the Linux
+# AppImage and .deb beside it (VF-S33-T1). Silk Setup and Azure Artifact Signing are both
+# Windows-only, so the release job runs on windows-latest. A tag with a suffix, such as
+# v0.2.0-rc.1, publishes a pre-release.
 on:
   push:
     tags: ['v*']
@@ -16,8 +17,61 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # The Linux AppImage and .deb, smoke-tested here and published by the release job below, so a
+  # failure on either platform publishes nothing.
+  linux:
+    name: Build and smoke test the Linux packages
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Stamp the tag version into the workspace
+        shell: pwsh
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: ./installer/stamp-version.ps1
+
+      - name: Linux libraries for eframe
+        run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libgtk-3-dev
+
+      # No cargo cache, as in the release job: nothing another run left behind goes into a package.
+      - name: Build the app and bundle its converter into target/release
+        run: |
+          cargo build --release -p vault-forge
+          cargo run --release -p vault-forge-bundle -- target/release
+
+      - name: Make the AppImage and the .deb
+        run: |
+          cargo install cargo-packager --version 0.11.8 --locked
+          cargo packager --release -p vault-forge --formats appimage,deb
+
+      - name: Smoke test each package
+        run: |
+          shopt -s nullglob
+          packages=(target/packages/*.AppImage target/packages/*.deb)
+          if [ "${#packages[@]}" -ne 2 ]; then
+            echo "Expected one AppImage and one .deb, found: ${packages[*]}" >&2
+            exit 1
+          fi
+          for package in "${packages[@]}"; do
+            packaging/smoke-test.sh "$package"
+          done
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux-packages
+          path: |
+            target/packages/*.AppImage
+            target/packages/*.deb
+          if-no-files-found: error
+
   release:
     name: Build, sign and publish
+    needs: linux
     runs-on: windows-latest
     # The Azure app registration's federated credential names this environment. The org uses
     # ID-based subjects: repo:tome-vtt@327674520/vault-forge@1438533202:environment:release.
@@ -71,6 +125,12 @@ jobs:
           AZURE_CODESIGNING_ENDPOINT: ${{ vars.AZURE_CODESIGNING_ENDPOINT }}
         run: ./installer/sign-and-package.ps1
 
+      # The Linux packages the linux job built and smoke-tested.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: linux-packages
+          path: ${{ runner.temp }}/linux-packages
+
       - name: Publish the release
         shell: pwsh
         env:
@@ -78,5 +138,6 @@ jobs:
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
           $pre = if ($env:PRERELEASE -eq 'true') { '--prerelease' } else { $null }
-          gh release create $env:RELEASE_TAG $env:INSTALLER --title "Vault Forge $env:RELEASE_TAG" --generate-notes $pre
+          $linux = (Get-ChildItem (Join-Path $env:RUNNER_TEMP linux-packages) -File).FullName
+          gh release create $env:RELEASE_TAG $env:INSTALLER $linux --title "Vault Forge $env:RELEASE_TAG" --generate-notes $pre
           if ($LASTEXITCODE -ne 0) { throw 'Could not publish the release' }
