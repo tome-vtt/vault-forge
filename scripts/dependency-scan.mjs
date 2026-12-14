@@ -34,7 +34,7 @@ export function findings(json) {
 /** The scan's exit code and the lines to print, from cargo-audit's exit `status` and its JSON report. */
 export function report(status, json) {
   if (status === 0) return { code: 0, lines: [] };
-  // cargo-audit exits 1 when it found vulnerabilities; any other failure is the scanner's own.
+  // Any exit but 1 is the scanner's own failure; an exit 1 counts as findings only with a complete report (its fatal errors exit 1 too).
   if (status !== 1) return { code: 1, lines: [`Dependency scan failed: cargo-audit exit ${status}`] };
   try {
     const found = findings(json);
@@ -73,15 +73,14 @@ async function install() {
 
 async function main() {
   const exe = await install();
-  const run = spawnSync(exe, ["audit", "--json", "--file", LOCKFILE], { encoding: "utf8", maxBuffer: 64 << 20, timeout: 300_000 });
-  if (run.stderr) process.stderr.write(run.stderr);
+  const run = spawnSync(exe, ["audit", "--json", "--file", LOCKFILE], { encoding: "utf8", stdio: ["ignore", "pipe", "inherit"], maxBuffer: 64 << 20, timeout: 300_000 });
   if (run.error) throw run.error;
   const { code, lines } = report(run.status, run.stdout);
   for (const line of lines) console.log(line);
   return code;
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try { process.exitCode = await main(); }
   catch (err) { console.error(`Dependency scan failed: ${err instanceof Error ? err.message : err}`); process.exitCode = 1; }
 }

@@ -60,3 +60,15 @@ test("a finding missing its advisory id, or off crates.io, fails without a findi
     assert.ok(!out.lines.some((l) => l.startsWith("dependency-scan:")));
   }
 });
+
+test("a finding with no version fails without a findings line", () => {
+  const out = report(1, audit([{ advisory: { id: "RUSTSEC-2026-0592" }, package: { name: "url", source: CRATES_IO } }]));
+  assert.equal(out.code, 1);
+  assert.ok(!out.lines.some((l) => l.startsWith("dependency-scan:")));
+});
+
+test("a scanner killed before it exits fails without a findings line", () => {
+  const out = report(null, audit([finding("RUSTSEC-2026-0592", "url", "2.5.8")]));
+  assert.equal(out.code, 1);
+  assert.ok(!out.lines.some((l) => l.startsWith("dependency-scan:")));
+});
