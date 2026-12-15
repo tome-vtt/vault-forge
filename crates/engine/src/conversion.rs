@@ -14,7 +14,9 @@ use crate::game_data::{self, GameData, Kind};
 use crate::last_run::{self, LastRuns};
 use crate::profile_files;
 use crate::profiles::{Profiles, vault_folder};
-use crate::{ConvertedNotes, Event, Fix, LastRun, Profile, converter, holding_folder};
+use crate::{
+    ConvertedNotes, ConverterConfig, Event, Fix, LastRun, Profile, converter, holding_folder,
+};
 
 pub(crate) struct Conversion {
     converter: PathBuf,
@@ -100,7 +102,8 @@ impl Conversion {
         let profile = p.clone();
         let id = profile.id.clone();
         let (started, clock) = (SystemTime::now(), Instant::now());
-        // Held from now, so a second Convert is refused while the worker looks at the vault.
+        // Held from now, so a second Convert is refused while the worker looks at the vault and
+        // readies the profile's file.
         *running = Some(Running {
             id: id.clone(),
             cancelled: false,
@@ -108,17 +111,19 @@ impl Conversion {
         });
         let (events, running) = (self.events.clone(), self.running.clone());
         let (program, last_runs) = (self.converter.clone(), self.last_runs.clone());
-        // The vault's disk and the picture search, which walks every folder below each homebrew
-        // file, are only touched here, off the caller's thread; the converter starts once they end.
+        // The vault's disk, the template folder and the picture search, which walks every folder
+        // below each homebrew file, are only touched here, off the caller's thread; the converter
+        // starts once they end.
         std::thread::spawn(move || {
             // The vault first: a refusal for a gone vault leaves the profile file untouched.
-            let prepared = match vault_gone(&profile, &events) {
-                true => Err(crate::FIND_THE_VAULT.to_owned()),
-                false => prepare(&shared, &id, images.as_deref()).and_then(|prepared| {
+            let prepared = if vault_gone(&profile, &events) {
+                Err(crate::FIND_THE_VAULT.to_owned())
+            } else {
+                prepare(&shared, &id, images.as_deref()).and_then(|prepared| {
                     make_holding_folder(&profile.vault).map(|holding| (prepared, holding))
-                }),
+                })
             };
-            let ((profile, checked, file), holding) = match prepared {
+            let ((config, checked, file), holding) = match prepared {
                 Ok(prepared) => prepared,
                 Err(message) => {
                     // Cleared before the refusal is reported, so a Convert straight after it runs.
@@ -127,6 +132,9 @@ impl Conversion {
                     return;
                 }
             };
+            // Only the file's settings are taken anew: the vault stays the one looked for, even if
+            // a save changed it meanwhile.
+            let profile = Profile { config, ..profile };
             let books = profile.book_count();
             // Probed only now: the holding folder is the one entry sure to be on the vault's own
             // disk. With nothing to tell, it goes by the platform.
@@ -282,19 +290,19 @@ fn vault_gone(profile: &Profile, events: &Sender<Event>) -> bool {
     gone
 }
 
-/// Refreshes the profile's file and reads back what its conversion runs from: the profile, its
-/// checked compendium and rules folders, and the file.
+/// Refreshes the profile's file and reads back what its conversion runs from: the file's
+/// settings, its checked compendium and rules folders, and the file.
 fn prepare(
     profiles: &Mutex<Profiles>,
     id: &str,
     images: Option<&Path>,
-) -> Result<(Profile, [String; 2], serde_yaml_ng::Value), String> {
+) -> Result<(ConverterConfig, [String; 2], serde_yaml_ng::Value), String> {
     Profiles::refresh_config(profiles, id, images)?;
     let profiles = profiles.lock().unwrap();
     let profile = profiles.get(id)?;
     let checked = checked_folders(profile)?;
     let file = profiles.conversion_config(id)?;
-    Ok((profile.clone(), checked, file))
+    Ok((profile.config.clone(), checked, file))
 }
 
 /// Makes the conversion's holding folder in the vault, which is there, or says why not.

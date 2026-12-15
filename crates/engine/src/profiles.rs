@@ -263,7 +263,8 @@ impl Profiles {
     /// images, as the converter's picture folder, or none. Run before each conversion. Only those
     /// keys of the file on disk change: the user may have edited the rest by hand since it was
     /// saved, and the app's copy takes those edits. Not `save`: that would quietly fix hand-edited
-    /// folders the conversion must refuse.
+    /// folders the conversion must refuse. Locks `profiles` itself, letting go while the template
+    /// folder is read, so it runs off the screens' thread.
     pub(crate) fn refresh_config(
         profiles: &Mutex<Self>,
         id: &str,
