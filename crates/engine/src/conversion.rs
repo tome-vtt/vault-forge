@@ -54,13 +54,15 @@ impl Conversion {
     /// title unticked, and its game data's `data` folder,
     /// unless [`Profile::blocker`] refuses it: one conversion at a time across the app, no
     /// download running, the vault folder there, game data downloaded and a book chosen.
-    /// The vault folder is looked for and the holding folder made on the conversion's worker
-    /// thread, which sends [`Event::ConversionStarted`] once it is made, or a `Failed` refusal;
-    /// the homebrew pictures are searched for there too, before the converter starts. A converter
-    /// that cannot start ends the conversion with no last run.
+    /// The vault folder is looked for first on the conversion's worker thread; only once it is
+    /// there does the worker refresh and check the profile's file (`shared`: `profiles`, as the
+    /// worker locks it) and make the holding folder, then send [`Event::ConversionStarted`], or a
+    /// `Failed` refusal; the homebrew pictures are searched for there too, before the converter
+    /// starts. A converter that cannot start ends the conversion with no last run.
     pub(crate) fn start(
         &self,
-        profiles: &mut Profiles,
+        profiles: &Profiles,
+        shared: Arc<Mutex<Profiles>>,
         game_data: &GameData,
         id: &str,
     ) -> Result<(), String> {
@@ -95,14 +97,9 @@ impl Conversion {
             .iter()
             .find(|(_, kind)| *kind == Kind::Images)
             .and_then(|(address, _)| game_data.images_folder(address));
-        profiles.refresh_config(id, images.as_deref())?;
-        let profile = profiles.get(id)?;
-        let checked = checked_folders(profile)?;
-        let file = profiles.conversion_config(id)?;
-        let profile = profile.clone();
+        let profile = p.clone();
         let id = profile.id.clone();
         let (started, clock) = (SystemTime::now(), Instant::now());
-        let books = profile.book_count();
         // Held from now, so a second Convert is refused while the worker looks at the vault.
         *running = Some(Running {
             id: id.clone(),
@@ -114,8 +111,15 @@ impl Conversion {
         // The vault's disk and the picture search, which walks every folder below each homebrew
         // file, are only touched here, off the caller's thread; the converter starts once they end.
         std::thread::spawn(move || {
-            let holding = match make_holding_folder(&profile, &events) {
-                Ok(holding) => holding,
+            // The vault first: a refusal for a gone vault leaves the profile file untouched.
+            let prepared = match vault_gone(&profile, &events) {
+                true => Err(crate::FIND_THE_VAULT.to_owned()),
+                false => prepare(&shared, &id, images.as_deref()).and_then(|prepared| {
+                    make_holding_folder(&profile.vault).map(|holding| (prepared, holding))
+                }),
+            };
+            let ((profile, checked, file), holding) = match prepared {
+                Ok(prepared) => prepared,
                 Err(message) => {
                     // Cleared before the refusal is reported, so a Convert straight after it runs.
                     *running.lock().unwrap() = None;
@@ -123,6 +127,7 @@ impl Conversion {
                     return;
                 }
             };
+            let books = profile.book_count();
             // Probed only now: the holding folder is the one entry sure to be on the vault's own
             // disk. With nothing to tell, it goes by the platform.
             let case_blind = case_blind([holding.clone()]).unwrap_or(cfg!(windows));
@@ -277,12 +282,23 @@ fn vault_gone(profile: &Profile, events: &Sender<Event>) -> bool {
     gone
 }
 
-/// Makes the conversion's holding folder in the profile's vault, or says why not.
-fn make_holding_folder(profile: &Profile, events: &Sender<Event>) -> Result<PathBuf, String> {
-    let vault = &profile.vault;
-    if vault_gone(profile, events) {
-        return Err(crate::FIND_THE_VAULT.into());
-    }
+/// Refreshes the profile's file and reads back what its conversion runs from: the profile, its
+/// checked compendium and rules folders, and the file.
+fn prepare(
+    profiles: &Mutex<Profiles>,
+    id: &str,
+    images: Option<&Path>,
+) -> Result<(Profile, [String; 2], serde_yaml_ng::Value), String> {
+    Profiles::refresh_config(profiles, id, images)?;
+    let profiles = profiles.lock().unwrap();
+    let profile = profiles.get(id)?;
+    let checked = checked_folders(profile)?;
+    let file = profiles.conversion_config(id)?;
+    Ok((profile.clone(), checked, file))
+}
+
+/// Makes the conversion's holding folder in the vault, which is there, or says why not.
+fn make_holding_folder(vault: &Path) -> Result<PathBuf, String> {
     if holding_folder::holds_old_folders(vault) {
         return Err(format!(
             "Could not make the holding folder in the vault: {} still holds old notes that \

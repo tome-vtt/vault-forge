@@ -531,7 +531,7 @@ pub const LATEST_RELEASE: &str =
     "https://api.github.com/repos/tome-vtt/vault-forge/releases/latest";
 
 pub struct Engine {
-    profiles: Mutex<Profiles>,
+    profiles: Arc<Mutex<Profiles>>,
     settings: Mutex<AppSettings>,
     game_data: GameData,
     conversion: Conversion,
@@ -581,7 +581,7 @@ impl Engine {
         converter: PathBuf,
     ) -> io::Result<(Engine, Receiver<Event>)> {
         let (profiles, unreadable) = Profiles::open(&app_data)?;
-        let profiles = Mutex::new(profiles);
+        let profiles = Arc::new(Mutex::new(profiles));
         let settings = Mutex::new(AppSettings::open(&app_data));
         let (events, receiver) = channel();
         let game_data = GameData::open(&local_data, events.clone())?;
@@ -675,7 +675,11 @@ impl Engine {
                     self.game_data.cancel(address);
                 }
             }),
-            Command::Convert(id) => self.conversion.start(&mut profiles, &self.game_data, &id),
+            Command::Convert(id) => {
+                let shared = self.profiles.clone();
+                self.conversion
+                    .start(&profiles, shared, &self.game_data, &id)
+            }
             Command::CancelConversion(id) => {
                 self.conversion.cancel(&id);
                 Ok(())

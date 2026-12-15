@@ -2,6 +2,7 @@
 use std::collections::{BTreeMap, HashSet};
 use std::io;
 use std::path::{Component, Path, PathBuf};
+use std::sync::Mutex;
 
 use crate::game_data;
 use crate::profile_files::{ProfileFiles, files_in};
@@ -238,7 +239,7 @@ impl Profiles {
         profile
             .homebrew_chosen
             .retain(|code| !removed.contains(&code) || titles.iter().any(|b| b.code == *code));
-        let (template, unread) = self.templates(&profile);
+        let (template, unread) = Self::templates(&self.statblock_template, &profile);
         profile.config.template = template;
         // Only a vault this save sets is made, so a profile on an unplugged drive still saves.
         if old.is_none_or(|old| old.vault != profile.vault) {
@@ -263,32 +264,45 @@ impl Profiles {
     /// keys of the file on disk change: the user may have edited the rest by hand since it was
     /// saved, and the app's copy takes those edits. Not `save`: that would quietly fix hand-edited
     /// folders the conversion must refuse.
-    pub(crate) fn refresh_config(&mut self, id: &str, images: Option<&Path>) -> Result<(), String> {
-        let i = self.list.iter().position(|p| p.id == id);
-        let i = i.ok_or("That profile no longer exists.")?;
-        // The statblock switch may have been edited by hand too, so the templates follow the file.
-        let config = self
-            .files
-            .config(id, &self.list[i].config)
-            .map_err(|e| format!("Could not update the profile file before converting: {e}"))?;
-        let on_disk = Profile {
-            config,
-            ..self.list[i].clone()
+    pub(crate) fn refresh_config(
+        profiles: &Mutex<Self>,
+        id: &str,
+        images: Option<&Path>,
+    ) -> Result<(), String> {
+        let refresh = |e| format!("Could not update the profile file before converting: {e}");
+        let (on_disk, statblock) = {
+            let profiles = profiles.lock().unwrap();
+            let profile = profiles.get(id)?;
+            // The statblock switch may have been edited by hand too, so the templates follow the file.
+            let config = profiles
+                .files
+                .config(id, &profile.config)
+                .map_err(refresh)?;
+            let on_disk = Profile {
+                config,
+                ..profile.clone()
+            };
+            (on_disk, profiles.statblock_template.clone())
         };
-        let (templates, unread) = self.templates(&on_disk);
+        // Read with the profiles let go: the folder's drive can be slow to answer, and the screens
+        // read the profiles every frame.
+        let (templates, unread) = Self::templates(&statblock, &on_disk);
         if let Some(e) = unread {
             return Err(e);
         }
-        let config = self
+        let mut profiles = profiles.lock().unwrap();
+        let i = profiles.list.iter().position(|p| p.id == id);
+        let i = i.ok_or("That profile no longer exists.")?;
+        let config = profiles
             .files
             .save_refreshed(
                 id,
-                &self.list[i].config,
+                &profiles.list[i].config,
                 &templates,
                 images.map(converter_path),
             )
-            .map_err(|e| format!("Could not update the profile file before converting: {e}"))?;
-        self.list[i].config = config;
+            .map_err(refresh)?;
+        profiles.list[i].config = config;
         Ok(())
     }
 
@@ -316,10 +330,13 @@ impl Profiles {
     /// then each template in the profile's own folder, replacing the built-in one of its type.
     /// A file for a type the profile's rules lack is left out: the converter refuses unknown keys.
     /// A folder that cannot be read is left out too, and the second value says why.
-    fn templates(&self, profile: &Profile) -> (BTreeMap<String, PathBuf>, Option<String>) {
+    fn templates(
+        statblock: &Path,
+        profile: &Profile,
+    ) -> (BTreeMap<String, PathBuf>, Option<String>) {
         let mut templates = BTreeMap::new();
         if profile.config.yaml_statblocks && profile.rules == Rules::Dnd5e {
-            templates.insert("monster".into(), converter_path(&self.statblock_template));
+            templates.insert("monster".into(), converter_path(statblock));
         }
         let Some(folder) = &profile.templates else {
             return (templates, None);
