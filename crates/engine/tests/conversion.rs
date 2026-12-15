@@ -522,7 +522,7 @@ fn a_folder_outside_the_vault_is_refused_and_left_alone() {
 
         engine.send(Command::Convert(id.clone()));
 
-        let refused = events.try_iter().find_map(|e| match e {
+        let refused = until_refused(&events).pop().and_then(|e| match e {
             Event::Failed(m) => Some(m),
             _ => None,
         });
@@ -869,6 +869,23 @@ fn notes_in_vault(vault: &Path) -> usize {
 }
 
 #[test]
+fn a_conversion_counts_the_books_of_a_profile_file_edited_by_hand() {
+    let address = serve_game_data();
+    let setup = setup(&address);
+    let id = setup.engine.profiles()[0].id.clone();
+    let file = setup.engine.profile_file(&id);
+    let saved = std::fs::read_to_string(&file).unwrap();
+    let edited = saved.replace("  - XPHB\n", "  - XPHB\n  - bestiary/MM\n");
+    assert_ne!(edited, saved);
+    std::fs::write(&file, edited).unwrap();
+
+    let (_, converted, message) = convert(&setup, &id);
+
+    assert!(converted, "{message}");
+    assert_eq!(setup.engine.last_run(&id).unwrap().books, 2);
+}
+
+#[test]
 fn a_conversion_keeps_its_last_run_with_notes_counted_by_vault_folder() {
     let address = serve_game_data();
     let setup = setup(&address);
@@ -1082,7 +1099,7 @@ fn a_conversion_is_refused_while_the_template_folder_is_missing() {
 
     setup.engine.send(Command::Convert(profile.id.clone()));
 
-    let sent: Vec<Event> = setup.events.try_iter().collect();
+    let sent = until_refused(&setup.events);
     assert!(
         sent.iter().any(
             |e| matches!(e, Event::Failed(m) if m.starts_with("Could not read the template folder"))
@@ -1238,7 +1255,7 @@ fn a_compendium_folder_edited_by_hand_while_the_app_runs_is_still_checked() {
 
     setup.engine.send(Command::Convert(id));
 
-    let sent: Vec<Event> = setup.events.try_iter().collect();
+    let sent = until_refused(&setup.events);
     assert!(
         sent.iter().any(|e| matches!(e, Event::Failed(m)
             if m == "The compendium folder must be a folder inside the vault.")),
@@ -1389,6 +1406,53 @@ fn a_convert_refused_for_a_vault_gone_since_the_profile_opened_reports_it_missin
     std::fs::create_dir(&setup.vault).unwrap();
     let (_, converted, message) = convert(&setup, &id);
     assert!(converted, "{message}");
+}
+
+#[test]
+fn a_gone_vault_is_the_reason_given_before_a_compendium_folder_outside_it() {
+    let address = serve_game_data();
+    let setup = setup(&address);
+    let id = setup.engine.profiles()[0].id.clone();
+    let file = setup.engine.profile_file(&id);
+    let saved = std::fs::read_to_string(&file).unwrap();
+    let edited = saved.replace("compendium: compendium/", "compendium: ../Documents/");
+    assert_ne!(edited, saved);
+    std::fs::write(&file, edited).unwrap();
+    std::fs::remove_dir(&setup.vault).unwrap();
+
+    setup.engine.send(Command::Convert(id));
+
+    let refused = until_refused(&setup.events).pop();
+    assert!(
+        matches!(&refused, Some(Event::Failed(m)) if m == "Find the vault folder first."),
+        "{refused:?}"
+    );
+}
+
+#[test]
+fn a_convert_refused_for_a_gone_vault_leaves_the_profile_file_as_it_was() {
+    let address = serve_game_data();
+    let setup = setup(&address);
+    let templates = tempfile::tempdir().unwrap();
+    std::fs::write(templates.path().join("monster2md.txt"), "{name}").unwrap();
+    let mut profile = setup.engine.profiles()[0].clone();
+    profile.templates = Some(templates.path().to_path_buf());
+    setup.engine.send(Command::SaveProfile(profile.clone()));
+    wait(&setup.events, |e| matches!(e, Event::ProfileSaved(_)));
+    // Added since the save, so a conversion that went ahead would write it into the file.
+    std::fs::write(templates.path().join("spell2md.txt"), "{name}").unwrap();
+    let file = setup.engine.profile_file(&profile.id);
+    let before = std::fs::read(&file).unwrap();
+    std::fs::remove_dir(&setup.vault).unwrap();
+
+    setup.engine.send(Command::Convert(profile.id.clone()));
+
+    let refused = until_refused(&setup.events).pop();
+    assert!(
+        matches!(&refused, Some(Event::Failed(m)) if m == "Find the vault folder first."),
+        "{refused:?}"
+    );
+    assert_eq!(std::fs::read(&file).unwrap(), before);
 }
 
 #[test]
