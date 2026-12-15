@@ -284,7 +284,7 @@ impl App {
                     let Some(asked) = self.convert_asked.take_if(|(asked, _)| *asked == id) else {
                         continue;
                     };
-                    // A press is dropped once its profile is no longer the one on screen.
+                    // A press is dropped if, when the answer comes, its profile is not on screen.
                     if !matches!(&self.screen, Screen::Profile(open) if *open == id) {
                         continue;
                     }
@@ -2162,6 +2162,37 @@ mod tests {
                 .query_by_label("Replace the converted notes?")
                 .is_none()
         );
+        assert!(!convert_sent(&heard, NO_REFUSAL));
+    }
+
+    #[test]
+    fn a_convert_on_an_empty_vault_whose_profile_is_left_before_the_answer_converts_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut harness, events, heard) = harness_on_profile_heard(dir.path(), 1280.0);
+        choose_a_book(&harness);
+        game_data(&events, ready());
+        harness
+            .state()
+            .engine
+            .send(Command::CreateProfile(ProfileDraft {
+                name: "Friday".into(),
+                rules: Rules::Dnd5e,
+                address: "http://127.0.0.1:1/data.zip".into(),
+                vault: dir.path().join("friday").display().to_string(),
+            }));
+        forward(&heard, &events, |e| matches!(e, Event::ProfileCreated(_)));
+        harness.run();
+        harness.get_by_label("Thursday 5e").click();
+        on_settings(&mut harness);
+
+        harness.get_by_label("Convert 1 book").click();
+        harness.run();
+        harness.get_by_label("Friday 5e").click();
+        harness.run();
+        let vault = dir.path().join("vault");
+        forward_notes(&heard, &events, |at, notes| at == vault && notes.is_none());
+        harness.run();
+
         assert!(!convert_sent(&heard, NO_REFUSAL));
     }
 
