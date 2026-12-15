@@ -869,6 +869,23 @@ fn notes_in_vault(vault: &Path) -> usize {
 }
 
 #[test]
+fn a_conversion_counts_the_books_of_a_profile_file_edited_by_hand() {
+    let address = serve_game_data();
+    let setup = setup(&address);
+    let id = setup.engine.profiles()[0].id.clone();
+    let file = setup.engine.profile_file(&id);
+    let saved = std::fs::read_to_string(&file).unwrap();
+    let edited = saved.replace("  - XPHB\n", "  - XPHB\n  - bestiary/MM\n");
+    assert_ne!(edited, saved);
+    std::fs::write(&file, edited).unwrap();
+
+    let (_, converted, message) = convert(&setup, &id);
+
+    assert!(converted, "{message}");
+    assert_eq!(setup.engine.last_run(&id).unwrap().books, 2);
+}
+
+#[test]
 fn a_conversion_keeps_its_last_run_with_notes_counted_by_vault_folder() {
     let address = serve_game_data();
     let setup = setup(&address);
