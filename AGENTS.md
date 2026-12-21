@@ -70,6 +70,10 @@ an approved demo.
 
 - Ask through AskUserQuestion when a wrong guess is expensive: scope, public interfaces, lasting
   names.
-- Answer simply, for a non-technical reader, starting with 🟣. Expand only when asked.
+- Write in Simplified Technical English (ASD-STE100), starting with 🟣. Expand only when asked.
+  Give the outcome and the action that Bart must do. An instruction has a maximum of 20 words. A
+  description has a maximum of 25 words. Use the active voice and simple tenses. Use one word for
+  one meaning. Write an instruction as a command, with the condition first. Keep "the" and "a".
+  Technical names are permitted.
 - Commands for Bart to run are PowerShell, in a `powershell` block.
 - Commit after each section of work.
