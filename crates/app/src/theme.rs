@@ -140,6 +140,19 @@ pub fn install(ctx: &egui::Context) {
             .font_data
             .insert(name.into(), Arc::new(FontData::from_static(bytes)));
     }
+    // The marks the converter puts before its log lines. egui's own emoji font lacks some of
+    // them, such as the error mark. Scaled as egui scales that font, to sit within a text line.
+    let emoji = FontData::from_static(include_bytes!("../fonts/NotoEmoji-Regular.ttf"));
+    fonts.font_data.insert(
+        "noto-emoji".into(),
+        Arc::new(emoji.tweak(egui::FontTweak {
+            scale: 0.81,
+            ..Default::default()
+        })),
+    );
+    for family in fonts.families.values_mut() {
+        family.push("noto-emoji".into());
+    }
     // egui's own fonts stay behind Plex as fallbacks for glyphs Plex lacks.
     let sans = fonts.families[&FontFamily::Proportional].clone();
     for weight in ["medium", "semibold"] {
@@ -879,13 +892,26 @@ pub fn preference(appearance: Appearance) -> egui::ThemePreference {
     }
 }
 
-/// A file or folder name as the demo marks code: monospace on a raised chip.
+/// A file or folder name as the demo marks code: monospace on a raised chip. In a wrapping row it
+/// moves whole onto the next line, and breaks only when longer than a line.
 pub fn code(ui: &mut egui::Ui, text: &str) {
-    egui::Frame::new()
-        .fill(palette(ui).raised)
-        .corner_radius(4)
-        .inner_margin(egui::Margin::symmetric(5, 1))
-        .show(ui, |ui| ui.monospace(text));
+    let margin = egui::vec2(5.0, 1.0);
+    let line = ui.max_rect().width() - 2.0 * margin.x;
+    let text = egui::WidgetText::from(egui::RichText::new(text).monospace());
+    let galley = text.into_galley(
+        ui,
+        Some(egui::TextWrapMode::Wrap),
+        line,
+        TextStyle::Monospace,
+    );
+    // A frame alone is placed before its size is known, so the row cannot move it.
+    ui.allocate_ui(galley.size() + 2.0 * margin, |ui| {
+        egui::Frame::new()
+            .fill(palette(ui).raised)
+            .corner_radius(4)
+            .inner_margin(margin)
+            .show(ui, |ui| ui.label(galley));
+    });
 }
 
 /// The demo's text button: accent, medium weight, no frame.
