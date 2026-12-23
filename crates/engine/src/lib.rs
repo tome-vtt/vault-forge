@@ -409,8 +409,9 @@ pub enum Command {
     /// Stops every download the profile has running.
     CancelDownload(String),
     /// Converts the profile's chosen books into its vault, unless Convert is off for it (see
-    /// [`Profile::convert_blocker`]); a refusal is a `Failed` event with the reason, after a
-    /// `VaultChecked` when the vault folder is gone.
+    /// [`Profile::convert_blocker`]). The answer is `ConversionStarted`, or for a refusal a
+    /// `Failed` event with the reason, after a `VaultChecked` when the vault folder is gone, then
+    /// `ConvertRefused`; it waits for the vault's drive.
     Convert(String),
     /// Stops the profile's conversion; its vault stays as it was.
     CancelConversion(String),
@@ -467,7 +468,10 @@ pub enum Event {
         page: String,
         released: String,
     },
-    /// The profile's conversion started.
+    /// The profile's [`Command::Convert`] was refused. Sent after the `Failed` with the reason,
+    /// which does not say what it answers.
+    ConvertRefused(String),
+    /// The profile's conversion started: its vault was there and the holding folder is made.
     ConversionStarted(String),
     /// One line the converter printed, stdout and stderr alike, in the order it printed them.
     ConversionLog {
@@ -677,8 +681,13 @@ impl Engine {
             }),
             Command::Convert(id) => {
                 let shared = self.profiles.clone();
-                self.conversion
-                    .start(&profiles, shared, &self.game_data, &id)
+                let started = self
+                    .conversion
+                    .start(&profiles, shared, &self.game_data, &id);
+                if let Err(message) = started {
+                    conversion::refuse(&self.events, id, message);
+                }
+                Ok(())
             }
             Command::CancelConversion(id) => {
                 self.conversion.cancel(&id);

@@ -383,6 +383,7 @@ fn converting_the_same_profile_again_is_refused_while_it_runs() {
         .unwrap();
 
     assert_eq!(refused, "Converting now.");
+    refusal_of(&setup.events, &id);
     setup.engine.send(Command::CancelConversion(id));
     wait(&setup.events, |e| {
         matches!(e, Event::ConversionEnded { .. })
@@ -472,13 +473,14 @@ fn convert_is_refused_until_the_game_data_is_downloaded() {
     profile.config.sources.book = vec!["XPHB".into()];
     engine.send(Command::SaveProfile(profile));
 
-    engine.send(Command::Convert(id));
+    engine.send(Command::Convert(id.clone()));
 
     let refused = until_refused(&events).pop();
     assert!(
         matches!(&refused, Some(Event::Failed(m)) if m == "Fix the game data address first."),
         "{refused:?}"
     );
+    refusal_of(&events, &id);
 }
 
 #[test]
@@ -1346,6 +1348,14 @@ fn until_refused(events: &Receiver<Event>) -> Vec<Event> {
     }
 }
 
+/// Waits for the end of the profile's refused Convert, which follows the reason.
+fn refusal_of(events: &Receiver<Event>, id: &str) {
+    wait(
+        events,
+        |e| matches!(e, Event::ConvertRefused(refused) if refused == id),
+    );
+}
+
 #[test]
 fn a_missing_vault_folder_is_reported_and_holds_convert_until_it_is_back() {
     let address = serve_game_data();
@@ -1401,6 +1411,7 @@ fn a_convert_refused_for_a_vault_gone_since_the_profile_opened_reports_it_missin
         .iter()
         .any(|e| matches!(e, Event::ConversionStarted(_)));
     assert!(!started, "a refused Convert never shows as converting");
+    refusal_of(&setup.events, &id);
 
     // Plugged back in: the refused one holds no conversion, so the next Convert goes ahead.
     std::fs::create_dir(&setup.vault).unwrap();
