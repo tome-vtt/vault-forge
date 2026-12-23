@@ -2255,6 +2255,7 @@ mod tests {
         for line in [
             "Reading data",
             "Warning: no image file for img/bestiary/Vrock.webp",
+            "🔸 WARN| Unresolved link to Strahd zombie",
             "Writing compendium/spells",
         ] {
             let line = line.into();
@@ -2307,6 +2308,7 @@ mod tests {
         harness.get_by_label("Running");
         harness.get_by_label("Reading data");
         harness.get_by_label("Warning: no image file for img/bestiary/Vrock.webp");
+        harness.get_by_label("🔸 WARN| Unresolved link to Strahd zombie");
         assert!(harness.query_by_label("Game rules").is_none(), "no setup");
         harness.get_by_label("Cancel").click();
         harness.run_steps(2);
@@ -2439,9 +2441,6 @@ mod tests {
         let mut harness = Harness::builder()
             .with_size([width, 820.0])
             .with_context_setup(theme::install)
-            // ponytail: the log's fonts have no emoji, so the converter's "🔸 WARN|" draws a box;
-            // drop this once they do.
-            .allow_missing_glyphs()
             .build_ui_state(
                 |ui, app: &mut App| app.ui(ui),
                 App::new(engine, received, mpsc::channel().1),
@@ -4173,6 +4172,36 @@ mod tests {
 
         harness.get_by_label("lore/bestiary");
         assert!(harness.query_by_label("compendium/bestiary").is_none());
+    }
+
+    #[test]
+    fn code_chips_in_the_obsidian_steps_move_whole_onto_the_next_line_in_a_narrow_window() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut harness, _events) = harness_on_profile(dir.path(), 400.0);
+        harness.state_mut().screen = Screen::ObsidianSetup;
+        let mut chip = |compendium: &str, code: &str| {
+            let mut profile = harness.state().engine.profiles()[0].clone();
+            profile.config.paths.compendium = compendium.into();
+            harness.state().engine.send(Command::SaveProfile(profile));
+            harness.run();
+            let chip = harness.get_by_label(code).rect();
+            // Inside the sheet's padding of 16 and the chip's own of 5.
+            assert!(chip.left() >= 21.0, "{code} starts at {}", chip.left());
+            assert!(chip.right() <= 379.0, "{code} ends at {}", chip.right());
+            chip
+        };
+        let folder = "campaigns/curse-of-strahd";
+        for code in [
+            "admonitions-5e.json",
+            "campaigns/curse-of-strahd/bestiary",
+            ".obsidian/snippets",
+        ] {
+            let height = chip(folder, code).height();
+            assert!(height < 25.0, "{code} is split over lines: {height} tall");
+        }
+        // Longer than a whole line, so it has to break, from the start of a line of its own.
+        let long = "long-folder-name/".repeat(6);
+        assert!(chip(&long, &format!("{long}bestiary")).left() < 30.0);
     }
 
     #[test]

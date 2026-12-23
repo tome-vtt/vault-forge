@@ -543,6 +543,23 @@ mod tests {
     }
 
     #[test]
+    fn every_mark_the_converter_prints_draws_in_a_log_line() {
+        // The marks in converter 3.3.7's `Msg.java` and `RpgDataConvertCli.java`.
+        // The harness panics on a character no font can draw.
+        for mark in [
+            "⏳", "✅", "❌", "⭐", "🃏", "🌟", "🍺", "🎉", "🎯", "👻", "👼", "💫", "📁", "📕",
+            "📘", "📚", "📰", "🔍", "🔧", "🔷", "🔸", "🖨", "🚧", "🛑", "🤓", "🧸", "🫣", "🫥",
+        ] {
+            let line = format!("{mark} WARN| Unresolved link");
+            let mut harness = egui_kittest::Harness::builder()
+                .with_context_setup(theme::install)
+                .build_ui(|ui| log_line(ui, &line));
+            harness.run();
+            harness.get_by_label(&line);
+        }
+    }
+
+    #[test]
     fn switching_the_log_filter_starts_the_log_at_its_top_and_it_still_scrolls() {
         // Built in memory: a stand-in run writes too few lines to scroll the log.
         let log = (1..=120)
