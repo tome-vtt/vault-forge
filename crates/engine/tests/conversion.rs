@@ -1698,9 +1698,9 @@ fn a_convert_refused_while_the_only_ticked_homebrew_file_is_gone_runs_once_it_is
 /// The Convert's refusal, or the first sign that it went ahead.
 fn refused_or_started(events: &Receiver<Event>) -> Event {
     loop {
-        match events.recv_timeout(Duration::from_secs(30)).unwrap() {
-            e @ (Event::Failed(_) | Event::ConversionStarted(_)) => return e,
-            _ => {}
+        let event = events.recv_timeout(Duration::from_secs(30)).unwrap();
+        if matches!(event, Event::Failed(_) | Event::ConversionStarted(_)) {
+            return event;
         }
     }
 }
