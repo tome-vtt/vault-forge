@@ -59,8 +59,8 @@ impl Conversion {
     /// The vault folder is looked for first on the conversion's worker thread; only once it is
     /// there does the worker refresh and check the profile's file (`shared`: `profiles`, as the
     /// worker locks it) and make the holding folder, then send [`Event::ConversionStarted`], or a
-    /// `Failed` refusal; the homebrew pictures are searched for there too, before the converter
-    /// starts. A converter that cannot start ends the conversion with no last run.
+    /// refusal (see [`refuse`]); the homebrew pictures are searched for there too, before the
+    /// converter starts. A converter that cannot start ends the conversion with no last run.
     pub(crate) fn start(
         &self,
         profiles: &Profiles,
@@ -87,7 +87,7 @@ impl Conversion {
                 std::thread::spawn(move || {
                     let gone = vault_gone(&profile, &events);
                     let message = if gone { crate::FIND_THE_VAULT } else { later };
-                    let _ = events.send(Event::Failed(message.into()));
+                    refuse(&events, profile.id, message.into());
                 });
                 return Ok(());
             }
@@ -128,7 +128,7 @@ impl Conversion {
                 Err(message) => {
                     // Cleared before the refusal is reported, so a Convert straight after it runs.
                     *running.lock().unwrap() = None;
-                    let _ = events.send(Event::Failed(message));
+                    refuse(&events, id, message);
                     return;
                 }
             };
@@ -274,6 +274,12 @@ impl Drop for Conversion {
             self.cancel(&id);
         }
     }
+}
+
+/// Reports a refused Convert: the reason, then whose Convert it ends.
+pub(crate) fn refuse(events: &Sender<Event>, id: String, message: String) {
+    let _ = events.send(Event::Failed(message));
+    let _ = events.send(Event::ConvertRefused(id));
 }
 
 /// Whether the profile's vault folder is gone, as on a drive unplugged after the profile opened;

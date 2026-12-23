@@ -192,6 +192,8 @@ pub fn install(ctx: &egui::Context) {
         ]
         .into();
         style.spacing.button_padding = egui::vec2(14.0, 7.0);
+        // Set here, as the screens' gaps are measured from it and egui's own default moves.
+        style.spacing.item_spacing = egui::vec2(8.0, 3.0);
     });
     ctx.set_visuals_of(Theme::Light, visuals(&LIGHT, Visuals::light()));
     ctx.set_visuals_of(Theme::Dark, visuals(&DARK, Visuals::dark()));
@@ -211,7 +213,7 @@ fn visuals(p: &Palette, base: Visuals) -> Visuals {
     };
     v.faint_bg_color = p.panel;
     v.extreme_bg_color = p.field;
-    v.code_bg_color = p.raised;
+    v.code.bg_color = p.raised;
     v.hyperlink_color = p.accent;
     v.warn_fg_color = p.warning;
     v.error_fg_color = p.negative;

@@ -122,8 +122,11 @@ impl SetupSections {
         let answer = self.notes.as_ref().filter(|(key, _)| *key == read_for);
         ui.add_space(8.0);
         ui.horizontal_wrapped(|ui| match answer.map(|(_, n)| n.as_ref()) {
-            // Nothing to say until the Engine answers.
-            None => {}
+            // The Engine has not answered yet: the vault's drive can be slow.
+            None => {
+                theme::pill(ui, theme::Pill::Neutral, "Looking");
+                ui.weak("Looking for converted notes in this vault.");
+            }
             Some(Some(notes)) => {
                 theme::pill(ui, theme::Pill::Warn, "Has notes");
                 ui.weak(format!(
