@@ -1243,7 +1243,7 @@ mod tests {
             ("rule", w.noninteractive.bg_stroke.color, 0xf0f1f2, 0x222325),
             ("panel", v.faint_bg_color, 0xfafafa, 0x1d1e20),
             ("field", v.extreme_bg_color, 0xffffff, 0x141517),
-            ("raised", v.code_bg_color, 0xf4f6f8, 0x202123),
+            ("raised", v.code.bg_color, 0xf4f6f8, 0x202123),
             ("active", v.selection.bg_fill, 0xe6e9eb, 0x2a2c2e),
             ("control", w.inactive.bg_stroke.color, 0xcdced1, 0x45474a),
             ("text", w.noninteractive.fg_stroke.color, 0x131416, 0xf2f3f4),
