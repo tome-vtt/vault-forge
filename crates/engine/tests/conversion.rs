@@ -335,6 +335,38 @@ fn a_cancelled_conversion_leaves_the_vault_as_it_was() {
 }
 
 #[test]
+fn closing_the_engine_stops_its_conversion_and_leaves_the_vault_as_it_was() {
+    let address = serve_game_data();
+    let setup = setup(&address);
+    fill(&setup.vault);
+    let before = files(&setup.vault);
+    let id = setup.engine.profiles()[0].id.clone();
+    choose(&setup, &id, &["XPHB", "HANG"]);
+    let Setup {
+        _dir,
+        engine,
+        events,
+        vault,
+    } = setup;
+    engine.send(Command::Convert(id));
+    wait(
+        &events,
+        |e| matches!(e, Event::ConversionLog { line, .. } if line == "Waiting"),
+    );
+
+    drop(engine);
+
+    // The stand-in waits until it is killed, so the conversion ends only once it is.
+    let ended = wait(&events, |e| matches!(e, Event::ConversionEnded { .. }));
+    assert!(
+        matches!(&ended, Event::ConversionEnded { converted: false, message, .. }
+            if message == "Conversion cancelled, so your vault was not changed."),
+        "{ended:?}"
+    );
+    assert_eq!(files(&vault), before);
+}
+
+#[test]
 fn a_second_conversion_is_refused_while_one_runs() {
     let address = serve_game_data();
     let setup = setup(&address);
@@ -697,6 +729,33 @@ fn nested_folders_are_converted_again_over_their_own_notes() {
 }
 
 #[test]
+fn a_folder_inside_the_other_is_replaced_with_it_and_keeps_every_new_note() {
+    let address = serve_game_data();
+    let setup = setup(&address);
+    let id = setup.engine.profiles()[0].id.clone();
+    for (compendium, rules) in [("Notes/", "Notes/Rules/"), ("Book/Compendium/", "Book/")] {
+        let mut profile = choose(&setup, &id, &["XPHB"]);
+        profile.config.paths.compendium = compendium.into();
+        profile.config.paths.rules = rules.into();
+        setup.engine.send(Command::SaveProfile(profile));
+        let (compendium, rules) = (setup.vault.join(compendium), setup.vault.join(rules));
+        for folder in [&compendium, &rules] {
+            std::fs::create_dir_all(folder).unwrap();
+            std::fs::write(folder.join("old.md"), "old note").unwrap();
+        }
+
+        let (_, converted, message) = convert(&setup, &id);
+
+        assert!(converted, "{message}");
+        assert!(compendium.join("XPHB.md").is_file(), "{compendium:?}");
+        assert!(rules.join("conditions.md").is_file(), "{rules:?}");
+        for folder in [&compendium, &rules] {
+            assert!(!folder.join("old.md").exists(), "{folder:?}");
+        }
+    }
+}
+
+#[test]
 fn folders_differing_only_in_letter_case_keep_every_new_note() {
     let address = serve_game_data();
     let setup = setup(&address);
@@ -782,6 +841,8 @@ fn a_vault_folder_whose_parent_is_missing_is_refused_and_nothing_is_made() {
     });
     let refused = refused.expect("the save is refused");
     assert!(refused.contains(&parent.display().to_string()), "{refused}");
+    // The vault's own path holds its parent's, so naming the vault would pass the check above.
+    assert!(!refused.contains("New vault"), "{refused}");
     assert!(!parent.exists(), "no folder is made");
     assert_eq!(setup.engine.profiles()[0].vault, profile.vault);
 }
@@ -1571,6 +1632,67 @@ fn a_homebrew_file_with_a_ticked_title_is_converted_and_one_without_is_left_out(
         std::fs::read(setup.engine.profile_file(&id)).unwrap(),
         before
     );
+}
+
+/// Changes the id of the homebrew file's book `MYSUP` to `MYSUP2`, as an edit outside the app does.
+fn change_id(file: &Path) {
+    let json = std::fs::read_to_string(file).unwrap();
+    let changed = json.replace(r#""id": "MYSUP""#, r#""id": "MYSUP2""#);
+    assert_ne!(changed, json);
+    std::fs::write(file, changed).unwrap();
+}
+
+#[test]
+fn a_convert_is_refused_when_the_only_ticked_title_is_gone_from_its_homebrew_file() {
+    let address = serve_game_data();
+    let setup = setup(&address);
+    let file = brew(&setup, "MYSUP", true);
+    let id = with_homebrew(&setup, &[&file], &["MYSUP"]);
+    choose(&setup, &id, &[]);
+    change_id(&file);
+
+    setup.engine.send(Command::Convert(id.clone()));
+
+    let refused = refused_or_started(&setup.events);
+    assert!(
+        matches!(&refused, Event::Failed(m) if m == "Choose at least one book first."),
+        "{refused:?}"
+    );
+
+    // The Books list shows the file's new title, and ticking it lets Convert run.
+    let mut profile = setup.engine.profiles().remove(0);
+    let renamed = profile.books(&[]).into_iter().find(|b| b.code == "MYSUP2");
+    profile.choose(&renamed.expect("the new title is listed"), true);
+    setup.engine.send(Command::SaveProfile(profile));
+    let (lines, converted, message) = convert(&setup, &id);
+    assert!(converted, "{message}");
+    assert_eq!(homebrew_read(&lines), [as_config(&file)]);
+}
+
+/// The Convert's refusal, or the first sign that it went ahead.
+fn refused_or_started(events: &Receiver<Event>) -> Event {
+    loop {
+        match events.recv_timeout(Duration::from_secs(30)).unwrap() {
+            e @ (Event::Failed(_) | Event::ConversionStarted(_)) => return e,
+            _ => {}
+        }
+    }
+}
+
+#[test]
+fn a_conversion_does_not_count_a_ticked_title_gone_from_its_homebrew_file() {
+    let address = serve_game_data();
+    let setup = setup(&address);
+    let file = brew(&setup, "MYSUP", true);
+    let id = with_homebrew(&setup, &[&file], &["MYSUP"]);
+    change_id(&file);
+
+    let (lines, converted, message) = convert(&setup, &id);
+
+    assert!(converted, "{message}");
+    assert_eq!(homebrew_read(&lines), Vec::<String>::new());
+    let run = setup.engine.last_run(&id).unwrap();
+    assert_eq!((run.books, run.homebrew), (1, 0));
 }
 
 #[test]

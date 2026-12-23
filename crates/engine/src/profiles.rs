@@ -307,6 +307,28 @@ impl Profiles {
         Ok(())
     }
 
+    /// Reads the titles in the profile's homebrew files again, since the files may have changed
+    /// since it was saved. Locks `profiles` itself, letting go while the files are read, as
+    /// [`Self::refresh_config`] does.
+    pub(crate) fn refresh_homebrew(profiles: &Mutex<Self>, id: &str) -> Result<(), String> {
+        let files = profiles
+            .lock()
+            .unwrap()
+            .get(id)?
+            .config
+            .sources
+            .homebrew
+            .clone();
+        let books = homebrew_books(&files);
+        let mut profiles = profiles.lock().unwrap();
+        // A save meanwhile that changed the files has read the new ones itself.
+        let same = |p: &&mut Profile| p.id == id && p.config.sources.homebrew == files;
+        if let Some(profile) = profiles.list.iter_mut().find(same) {
+            profile.homebrew_books = books;
+        }
+        Ok(())
+    }
+
     /// The profile's file as it is on disk, which a conversion hands the converter once it adds
     /// the homebrew files and their pictures (see [`crate::profile_files::write_with_homebrew`]).
     pub(crate) fn conversion_config(&self, id: &str) -> Result<serde_yaml_ng::Value, String> {
@@ -400,7 +422,7 @@ impl Profiles {
 }
 
 /// The books and adventures in each homebrew file, file by file.
-fn homebrew_books(files: &[PathBuf]) -> Vec<Book> {
+pub(crate) fn homebrew_books(files: &[PathBuf]) -> Vec<Book> {
     files
         .iter()
         .flat_map(|f| game_data::homebrew_books(f))
