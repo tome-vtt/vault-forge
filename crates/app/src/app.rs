@@ -70,6 +70,8 @@ pub struct App {
     /// The profile whose Convert waits for the Engine's answer on its converted notes, with the
     /// vault and folders it was pressed for.
     convert_asked: Option<(String, (PathBuf, Paths))>,
+    /// The profile whose Convert was sent, until the Engine starts or refuses it.
+    convert_sent: Option<String>,
     error: Option<String>,
     /// The latest state of each download address, from the Engine's events.
     data: HashMap<String, DataState>,
@@ -144,6 +146,7 @@ impl App {
             new_profile: NewProfile::default(),
             dialog: None,
             convert_asked: None,
+            convert_sent: None,
             error: None,
             data: HashMap::new(),
             game_data: None,
@@ -236,7 +239,11 @@ impl App {
                     self.saved = None;
                     self.error = Some(message);
                 }
+                Event::ConvertRefused(id) => {
+                    self.convert_sent.take_if(|sent| *sent == id);
+                }
                 Event::ConversionStarted(id) => {
+                    self.convert_sent = None;
                     self.ended = None;
                     self.tab = Tab::Overview;
                     self.running = Some(Running {
@@ -304,7 +311,7 @@ impl App {
                     }
                     match notes {
                         Some(notes) => self.dialog = Some(Dialog::Replace { id, notes }),
-                        None => self.engine.send(Command::Convert(id)),
+                        None => self.send_convert(id),
                     }
                 }
                 Event::NewerRelease {
@@ -570,12 +577,18 @@ impl App {
             self.last_run = Some((profile.id.clone(), run));
         }
         let run = self.last_run.as_ref().and_then(|(_, run)| run.clone());
-        let converting = self.running.as_ref().map(|r| r.id.as_str());
-        let here = converting == Some(profile.id.as_str());
+        let running = self.running.as_ref().map(|r| r.id.as_str());
+        let here = running == Some(profile.id.as_str());
         let vault_missing = self.vault_missing.contains(&profile.id);
-        let blocker = (!here)
-            .then(|| profile.convert_blocker(&self.data, !vault_missing, converting))
-            .flatten();
+        let blocker = if here {
+            None
+        } else if self.looking_at_vault(profile) {
+            Some("Looking at the vault…")
+        } else {
+            // A Convert the Engine has not answered yet already holds the other profiles.
+            let converting = running.or(self.convert_sent.as_deref());
+            profile.convert_blocker(&self.data, !vault_missing, converting)
+        };
         let (convert, cancel) = self.title_row(ui, profile, run.as_ref(), here, blocker);
         if convert {
             self.convert(profile);
@@ -893,6 +906,24 @@ impl App {
         self.engine.send(Command::FindConvertedNotes(id));
     }
 
+    fn send_convert(&mut self, id: String) {
+        self.convert_sent = Some(id.clone());
+        self.engine.send(Command::Convert(id));
+    }
+
+    /// Whether the profile's Convert was pressed and still waits for the Engine, which looks at
+    /// the vault first. A press not sent on yet no longer counts once the profile leaves its vault
+    /// or folders, as its answer converts nothing.
+    fn looking_at_vault(&self, profile: &Profile) -> bool {
+        let asked = self
+            .convert_asked
+            .as_ref()
+            .is_some_and(|(id, (vault, paths))| {
+                *id == profile.id && *vault == profile.vault && *paths == profile.config.paths
+            });
+        asked || self.convert_sent.as_ref() == Some(&profile.id)
+    }
+
     fn profile_file(&mut self, ui: &mut egui::Ui, profile: &Profile) {
         let about = "Every change saves here at once, as a converter config you can also run \
                      from the command line.";
@@ -1051,7 +1082,10 @@ impl App {
         });
         if let Some(command) = command {
             self.error = None;
-            self.engine.send(command);
+            match command {
+                Command::Convert(id) => self.send_convert(id),
+                command => self.engine.send(command),
+            }
             self.dialog = None;
         } else if cancel || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.dialog = None;
@@ -1243,7 +1277,7 @@ mod tests {
             ("rule", w.noninteractive.bg_stroke.color, 0xf0f1f2, 0x222325),
             ("panel", v.faint_bg_color, 0xfafafa, 0x1d1e20),
             ("field", v.extreme_bg_color, 0xffffff, 0x141517),
-            ("raised", v.code_bg_color, 0xf4f6f8, 0x202123),
+            ("raised", v.code.bg_color, 0xf4f6f8, 0x202123),
             ("active", v.selection.bg_fill, 0xe6e9eb, 0x2a2c2e),
             ("control", w.inactive.bg_stroke.color, 0xcdced1, 0x45474a),
             ("text", w.noninteractive.fg_stroke.color, 0x131416, 0xf2f3f4),
@@ -1814,14 +1848,15 @@ mod tests {
         // No converted notes in a gone vault, so Convert follows the answer.
         forward_notes(&heard, &events, |_, notes| notes.is_none());
         harness.run();
-        forward(&heard, &events, |e| {
-            matches!(e, Event::VaultChecked { found: false, .. })
-        });
+        forward(&heard, &events, |e| matches!(e, Event::ConvertRefused(_)));
+        game_data(&events, ready());
         harness.run();
 
         harness.get_by_label("Can't find it");
         harness.get_by_label("Look again");
         harness.get_by_label("Choose vault");
+        // Held for the missing vault now, not for the answer.
+        assert!(harness.query_by_label("Looking at the vault…").is_none());
         assert!(convert_disabled(&harness));
     }
 
@@ -1999,6 +2034,8 @@ mod tests {
                 .query_by_label("Replace the converted notes?")
                 .is_none()
         );
+        harness.get_by_label("Looking at the vault…");
+        assert!(convert_disabled(&harness));
         assert!(convert_sent(&heard, REFUSAL));
     }
 
@@ -2017,10 +2054,13 @@ mod tests {
         };
         send(&harness, vault.clone());
         harness.run();
-        // Read off the screen's thread: nothing shows until the Engine answers.
+        // Read off the screen's thread: it says so until the Engine answers.
         assert!(harness.query_by_label("Empty").is_none());
+        harness.get_by_label("Looking");
+        harness.get_by_label("Looking for converted notes in this vault.");
         forward_notes(&heard, &events, |at, _| at == vault);
         harness.run();
+        assert!(harness.query_by_label("Looking").is_none());
         harness.get_by_label("Empty");
         harness.get_by_label("No converted notes in this vault yet.");
 
@@ -2108,6 +2148,8 @@ mod tests {
         };
         harness.state().engine.send(Command::SaveProfile(profile));
         harness.run();
+        // The press was for the old vault, so Convert no longer waits on it.
+        assert!(!convert_disabled(&harness));
         // The old vault's answer, then the Vault section's own for the new one.
         forward_notes(&heard, &events, |at, _| at == other);
         harness.run();
@@ -2245,6 +2287,104 @@ mod tests {
     }
 
     #[test]
+    fn a_pressed_convert_shows_it_is_looking_at_the_vault_until_the_conversion_starts() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut harness, events, heard) = harness_on_overview_heard(dir.path(), 1280.0);
+        choose_a_book(&harness);
+        game_data(&events, ready());
+        harness.run();
+        let looking = |harness: &Harness<'_, App>| {
+            assert!(convert_disabled(harness));
+            harness.get_by_label("Looking at the vault…");
+        };
+        assert!(harness.query_by_label("Looking at the vault…").is_none());
+
+        harness.get_by_label("Convert 1 book").click();
+        harness.run();
+        looking(&harness);
+
+        // The notes answer sends Convert on; the Engine then looks at the vault again.
+        forward_notes(&heard, &events, |_, notes| notes.is_none());
+        game_data(&events, ready());
+        harness.run();
+        looking(&harness);
+        // Something else going wrong meanwhile does not end the wait.
+        let other = "Could not save the log.";
+        events.send(Event::Failed(other.into())).unwrap();
+        harness.run();
+        harness.get_by_label(other);
+        looking(&harness);
+
+        let id = harness.state().engine.profiles()[0].id.clone();
+        events.send(Event::ConversionStarted(id.clone())).unwrap();
+        // The animated progress bar repaints every frame, so the screen never settles.
+        harness.run_steps(2);
+        assert!(harness.query_by_label("Looking at the vault…").is_none());
+        harness.get_by_label("Converting…");
+
+        let ended = Event::ConversionEnded {
+            id,
+            converted: true,
+            message: "Converted.".into(),
+        };
+        events.send(ended).unwrap();
+        harness.run();
+        assert!(harness.query_by_label("Looking at the vault…").is_none());
+        assert!(!convert_disabled(&harness));
+    }
+
+    #[test]
+    fn a_refused_convert_stops_looking_at_the_vault_and_frees_the_other_profiles() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut harness, events, heard) = harness_on_overview_heard(dir.path(), 1280.0);
+        choose_a_book(&harness);
+        game_data(&events, ready());
+        harness
+            .state()
+            .engine
+            .send(Command::CreateProfile(ProfileDraft {
+                name: "Friday".into(),
+                rules: Rules::Dnd5e,
+                address: "http://127.0.0.1:1/data.zip".into(),
+                vault: dir.path().join("friday").display().to_string(),
+            }));
+        // Friday's, which opens it: Thursday's own comes first.
+        forward(
+            &heard,
+            &events,
+            |e| matches!(e, Event::ProfileCreated(id) if id == "friday"),
+        );
+        game_data(&events, ready());
+        harness.run();
+        harness.get_by_label("Thursday 5e").click();
+        harness.run();
+
+        harness.get_by_label("Convert 1 book").click();
+        harness.run();
+        let vault = dir.path().join("vault");
+        forward_notes(&heard, &events, |at, _| at == vault);
+        harness.run();
+        harness.get_by_label("Looking at the vault…");
+        harness.get_by_label("Friday 5e").click();
+        harness.run();
+        harness.get_by_label("Another profile is converting.");
+
+        // The Engine has no game data of its own, so it refuses.
+        forward(&heard, &events, |e| matches!(e, Event::ConvertRefused(_)));
+        game_data(&events, ready());
+        harness.run();
+        assert!(
+            harness
+                .query_by_label("Another profile is converting.")
+                .is_none()
+        );
+        harness.get_by_label("Thursday 5e").click();
+        harness.run();
+        assert!(harness.query_by_label("Looking at the vault…").is_none());
+        assert!(!convert_disabled(&harness));
+    }
+
+    #[test]
     fn the_converting_state_shows_the_step_the_time_the_live_log_and_cancel() {
         let dir = tempfile::tempdir().unwrap();
         let (mut harness, events) = harness_on_profile(dir.path(), 1280.0);
@@ -2255,6 +2395,7 @@ mod tests {
         for line in [
             "Reading data",
             "Warning: no image file for img/bestiary/Vrock.webp",
+            "🔸 WARN| Unresolved link to Strahd zombie",
             "Writing compendium/spells",
         ] {
             let line = line.into();
@@ -2307,6 +2448,7 @@ mod tests {
         harness.get_by_label("Running");
         harness.get_by_label("Reading data");
         harness.get_by_label("Warning: no image file for img/bestiary/Vrock.webp");
+        harness.get_by_label("🔸 WARN| Unresolved link to Strahd zombie");
         assert!(harness.query_by_label("Game rules").is_none(), "no setup");
         harness.get_by_label("Cancel").click();
         harness.run_steps(2);
@@ -2439,9 +2581,6 @@ mod tests {
         let mut harness = Harness::builder()
             .with_size([width, 820.0])
             .with_context_setup(theme::install)
-            // ponytail: the log's fonts have no emoji, so the converter's "🔸 WARN|" draws a box;
-            // drop this once they do.
-            .allow_missing_glyphs()
             .build_ui_state(
                 |ui, app: &mut App| app.ui(ui),
                 App::new(engine, received, mpsc::channel().1),
@@ -2650,6 +2789,53 @@ mod tests {
         let fix = bounds("Check the download address");
         assert!(fix.y0 > message.y1, "below the message");
         assert_eq!(fix.x0, headline.x0, "lined up with the text");
+    }
+
+    /// Scrolls the Last run log down, converts again, and expects the new run's log at its top.
+    fn a_new_run_opens_its_log_at_the_top(books: &[String]) {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut harness, events, heard) = harness_after_run(dir.path(), 1280.0, books);
+        let id = harness.state().engine.profiles()[0].id.clone();
+        let old = harness.state().engine.last_run(&id).unwrap();
+        // How far the log's first line sits below the card's heading; `None` once scrolled away.
+        let below_heading = |harness: &Harness<'_, App>, line: &str| {
+            let heading = harness.get_by_label("Log").rect().top();
+            let line = harness.query_by_label(line)?;
+            Some((line.rect().top() - heading).round())
+        };
+        open_last_run(&mut harness);
+        // The heading, not the line: scrolling to the line would also move the log.
+        harness.get_by_label("Log").scroll_to_me();
+        harness.run();
+        let top = below_heading(&harness, &old.log[0]);
+        assert!(top.is_some());
+        let inside = harness.get_by_label(&old.log[0]).rect().center();
+        wheel(&harness, inside, -2_000.0);
+        harness.run_steps(8);
+        assert_eq!(below_heading(&harness, &old.log[0]), None, "scrolled down");
+
+        harness.state().engine.send(Command::Convert(id.clone()));
+        forward(&heard, &events, |e| {
+            matches!(e, Event::ConversionEnded { .. })
+        });
+        harness.run();
+        open_last_run(&mut harness);
+        let new = harness.state().engine.last_run(&id).unwrap();
+        assert_ne!(new.started, old.started);
+        assert_eq!(below_heading(&harness, &new.log[0]), top);
+    }
+
+    #[test]
+    fn a_new_converted_runs_log_opens_at_its_top() {
+        a_new_run_opens_its_log_at_the_top(&converted_books());
+    }
+
+    #[test]
+    fn a_new_failed_runs_log_opens_at_its_top() {
+        // The stand-in ends with exit code 2 once its notes are written, so its log is long.
+        let mut books = converted_books();
+        books.push("EXIT2".into());
+        a_new_run_opens_its_log_at_the_top(&books);
     }
 
     #[test]
@@ -4173,6 +4359,36 @@ mod tests {
 
         harness.get_by_label("lore/bestiary");
         assert!(harness.query_by_label("compendium/bestiary").is_none());
+    }
+
+    #[test]
+    fn code_chips_in_the_obsidian_steps_move_whole_onto_the_next_line_in_a_narrow_window() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut harness, _events) = harness_on_profile(dir.path(), 400.0);
+        harness.state_mut().screen = Screen::ObsidianSetup;
+        let mut chip = |compendium: &str, code: &str| {
+            let mut profile = harness.state().engine.profiles()[0].clone();
+            profile.config.paths.compendium = compendium.into();
+            harness.state().engine.send(Command::SaveProfile(profile));
+            harness.run();
+            let chip = harness.get_by_label(code).rect();
+            // Inside the sheet's padding of 16 and the chip's own of 5.
+            assert!(chip.left() >= 21.0, "{code} starts at {}", chip.left());
+            assert!(chip.right() <= 379.0, "{code} ends at {}", chip.right());
+            chip
+        };
+        let folder = "campaigns/curse-of-strahd";
+        for code in [
+            "admonitions-5e.json",
+            "campaigns/curse-of-strahd/bestiary",
+            ".obsidian/snippets",
+        ] {
+            let height = chip(folder, code).height();
+            assert!(height < 25.0, "{code} is split over lines: {height} tall");
+        }
+        // Longer than a whole line, so it has to break, from the start of a line of its own.
+        let long = "long-folder-name/".repeat(6);
+        assert!(chip(&long, &format!("{long}bestiary")).left() < 30.0);
     }
 
     #[test]

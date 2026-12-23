@@ -307,14 +307,44 @@ impl Profiles {
         Ok(())
     }
 
-    /// The profile's file as it is on disk, which a conversion hands the converter once it adds
-    /// the homebrew files and their pictures (see [`crate::profile_files::write_with_homebrew`]).
-    pub(crate) fn conversion_config(&self, id: &str) -> Result<serde_yaml_ng::Value, String> {
-        let profile = self.get(id)?;
-        self.files
-            .read_config(id, &profile.config)
-            .map(|(file, _)| file)
-            .map_err(|e| format!("Could not write the converter's settings: {e}"))
+    /// Reads the titles in the profile's homebrew `files` again, since they may have changed since
+    /// it was saved, and lists them in `profiles` too. While a file is gone, as on an unplugged
+    /// drive, the listed titles stay, so Convert is on once it is back. Locks `profiles` itself,
+    /// only once the files are read, as [`Self::refresh_config`] does.
+    pub(crate) fn refresh_homebrew(
+        profiles: &Mutex<Self>,
+        id: &str,
+        files: &[PathBuf],
+    ) -> Vec<Book> {
+        let books = homebrew_books(files);
+        if files.iter().all(|f| f.is_file()) {
+            let mut profiles = profiles.lock().unwrap();
+            // A save meanwhile that changed the files has read the new ones itself.
+            let same = |p: &&mut Profile| p.id == id && p.config.sources.homebrew == files;
+            if let Some(listed) = profiles.list.iter_mut().find(same) {
+                listed.homebrew_books = books.clone();
+            }
+        }
+        books
+    }
+
+    /// The profile with the settings its file has on disk, and that file, which a conversion hands
+    /// the converter once it adds the homebrew files and their pictures (see
+    /// [`crate::profile_files::write_with_homebrew`]).
+    pub(crate) fn conversion_config(
+        &self,
+        id: &str,
+    ) -> Result<(Profile, serde_yaml_ng::Value), String> {
+        let mut profile = self.get(id)?.clone();
+        let read = self.files.read_config(id, &profile.config);
+        let (file, config) = read
+            .and_then(|(file, _)| {
+                let config = serde_yaml_ng::from_value(file.clone());
+                Ok((file, config.map_err(std::io::Error::other)?))
+            })
+            .map_err(|e| format!("Could not write the converter's settings: {e}"))?;
+        profile.config = config;
+        Ok((profile, file))
     }
 
     pub(crate) fn delete(&mut self, id: &str) -> Result<(), String> {
@@ -400,7 +430,7 @@ impl Profiles {
 }
 
 /// The books and adventures in each homebrew file, file by file.
-fn homebrew_books(files: &[PathBuf]) -> Vec<Book> {
+pub(crate) fn homebrew_books(files: &[PathBuf]) -> Vec<Book> {
     files
         .iter()
         .flat_map(|f| game_data::homebrew_books(f))

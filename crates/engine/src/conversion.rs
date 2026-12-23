@@ -13,10 +13,8 @@ use std::time::{Duration, Instant, SystemTime};
 use crate::game_data::{self, GameData, Kind};
 use crate::last_run::{self, LastRuns};
 use crate::profile_files;
-use crate::profiles::{Profiles, vault_folder};
-use crate::{
-    ConvertedNotes, ConverterConfig, Event, Fix, LastRun, Profile, converter, holding_folder,
-};
+use crate::profiles::{Profiles, homebrew_books, vault_folder};
+use crate::{ConvertedNotes, Event, Fix, LastRun, Profile, converter, holding_folder};
 
 pub(crate) struct Conversion {
     converter: PathBuf,
@@ -59,8 +57,8 @@ impl Conversion {
     /// The vault folder is looked for first on the conversion's worker thread; only once it is
     /// there does the worker refresh and check the profile's file (`shared`: `profiles`, as the
     /// worker locks it) and make the holding folder, then send [`Event::ConversionStarted`], or a
-    /// `Failed` refusal; the homebrew pictures are searched for there too, before the converter
-    /// starts. A converter that cannot start ends the conversion with no last run.
+    /// refusal (see [`refuse`]); the homebrew pictures are searched for there too, before the
+    /// converter starts. A converter that cannot start ends the conversion with no last run.
     pub(crate) fn start(
         &self,
         profiles: &Profiles,
@@ -87,7 +85,7 @@ impl Conversion {
                 std::thread::spawn(move || {
                     let gone = vault_gone(&profile, &events);
                     let message = if gone { crate::FIND_THE_VAULT } else { later };
-                    let _ = events.send(Event::Failed(message.into()));
+                    refuse(&events, profile.id, message.into());
                 });
                 return Ok(());
             }
@@ -123,24 +121,30 @@ impl Conversion {
                     make_holding_folder(&profile.vault).map(|holding| (prepared, holding))
                 })
             };
-            let ((config, checked, file), holding) = match prepared {
+            let ((fresh, checked, file), holding) = match prepared {
                 Ok(prepared) => prepared,
                 Err(message) => {
                     // Cleared before the refusal is reported, so a Convert straight after it runs.
                     *running.lock().unwrap() = None;
-                    let _ = events.send(Event::Failed(message));
+                    refuse(&events, id, message);
                     return;
                 }
             };
-            // Only the file's settings are taken anew: the vault stays the one looked for, even if
-            // a save changed it meanwhile.
-            let profile = Profile { config, ..profile };
-            let books = profile.book_count();
+            // Only the file's settings and the homebrew ticks are taken anew: the vault stays the
+            // one looked for, even if a save changed it meanwhile.
+            let mut profile = Profile {
+                config: fresh.config,
+                homebrew_chosen: fresh.homebrew_chosen,
+                ..profile
+            };
             // Probed only now: the holding folder is the one entry sure to be on the vault's own
             // disk. With nothing to tell, it goes by the platform.
             let case_blind = case_blind([holding.clone()]).unwrap_or(cfg!(windows));
             let folders = replaced(checked, case_blind);
             let _ = events.send(Event::ConversionStarted(id.clone()));
+            // Read afresh, as the files may have changed since the profile was saved.
+            profile.homebrew_books = homebrew_books(&profile.config.sources.homebrew);
+            let books = profile.book_count();
             let homebrew = profile.homebrew_to_convert();
             let (pictures, picture_warnings) =
                 game_data::homebrew_pictures(&homebrew, &profile.vault, &folders);
@@ -276,6 +280,12 @@ impl Drop for Conversion {
     }
 }
 
+/// Reports a refused Convert: the reason, then whose Convert it ends.
+pub(crate) fn refuse(events: &Sender<Event>, id: String, message: String) {
+    let _ = events.send(Event::Failed(message));
+    let _ = events.send(Event::ConvertRefused(id));
+}
+
 /// Whether the profile's vault folder is gone, as on a drive unplugged after the profile opened;
 /// a gone one is reported with [`Event::VaultChecked`].
 fn vault_gone(profile: &Profile, events: &Sender<Event>) -> bool {
@@ -290,19 +300,37 @@ fn vault_gone(profile: &Profile, events: &Sender<Event>) -> bool {
     gone
 }
 
-/// Refreshes the profile's file and reads back what its conversion runs from: the file's
-/// settings, its checked compendium and rules folders, and the file.
+/// Refreshes the profile's file and reads back what its conversion runs from: the profile with the
+/// file's settings, its checked compendium and rules folders, and the file. All come from one
+/// locked read, since a save or a hand edit can change them while the homebrew files are read.
+/// Refused when no book is chosen any more, as when the only ticked title is gone from its
+/// homebrew file.
 fn prepare(
     profiles: &Mutex<Profiles>,
     id: &str,
     images: Option<&Path>,
-) -> Result<(ConverterConfig, [String; 2], serde_yaml_ng::Value), String> {
+) -> Result<(Profile, [String; 2], serde_yaml_ng::Value), String> {
     Profiles::refresh_config(profiles, id, images)?;
-    let profiles = profiles.lock().unwrap();
-    let profile = profiles.get(id)?;
-    let checked = checked_folders(profile)?;
-    let file = profiles.conversion_config(id)?;
-    Ok((profile.config.clone(), checked, file))
+    // The homebrew files read so far, and their titles.
+    let (mut files, mut titles) = (Vec::new(), Vec::new());
+    loop {
+        let (mut profile, file) = profiles.lock().unwrap().conversion_config(id)?;
+        // With a book of the game data chosen, the conversion runs whatever the homebrew files
+        // hold, so it shows as started before they are read.
+        let sources = &profile.config.sources;
+        let homebrew_only = sources.book.is_empty() && sources.adventure.is_empty();
+        if homebrew_only && sources.homebrew != files {
+            files = profile.config.sources.homebrew;
+            titles = Profiles::refresh_homebrew(profiles, id, &files);
+            continue;
+        }
+        profile.homebrew_books = titles;
+        if profile.book_count() == 0 {
+            return Err(crate::CHOOSE_A_BOOK.into());
+        }
+        let checked = checked_folders(&profile)?;
+        return Ok((profile, checked, file));
+    }
 }
 
 /// Makes the conversion's holding folder in the vault, which is there, or says why not.

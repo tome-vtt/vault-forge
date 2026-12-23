@@ -69,7 +69,8 @@ pub struct Profile {
     /// writes a homebrew book's notes from its file alone, since the file includes its sources.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub homebrew_chosen: Vec<String>,
-    /// The books and adventures in the profile's homebrew files, read when it loads and saves.
+    /// The books and adventures in the profile's homebrew files, read when it loads and saves,
+    /// and by a Convert with no other book chosen.
     #[serde(skip)]
     pub homebrew_books: Vec<Book>,
 }
@@ -220,16 +221,16 @@ impl Profile {
     }
 
     /// The homebrew files a conversion reads: each with a ticked title, and each with no book or
-    /// adventure to tick (or that cannot be read, so the converter reports it). Read afresh, as
-    /// the files may have changed since the profile was saved.
+    /// adventure to tick (or that cannot be read, so the converter reports it). It goes by
+    /// `homebrew_books`, which a conversion reads afresh first.
     pub(crate) fn homebrew_to_convert(&self) -> Vec<PathBuf> {
         let files = self.config.sources.homebrew.iter();
         let wanted = |file: &&PathBuf| {
-            let titles = game_data::homebrew_books(file);
-            titles.is_empty()
-                || titles
-                    .iter()
-                    .any(|b| self.homebrew_chosen.contains(&b.code))
+            let books = self.homebrew_books.iter();
+            let mut titles = books
+                .filter(|b| b.homebrew.as_ref() == Some(*file))
+                .peekable();
+            titles.peek().is_none() || titles.any(|b| self.homebrew_chosen.contains(&b.code))
         };
         files.filter(wanted).cloned().collect()
     }
@@ -262,7 +263,7 @@ impl Profile {
             None if downloading => Some("Waiting for the game data download to finish."),
             None if !vault_found => Some(FIND_THE_VAULT),
             None if !ready => Some("Fix the game data address first."),
-            None if self.book_count() == 0 => Some("Choose at least one book first."),
+            None if self.book_count() == 0 => Some(CHOOSE_A_BOOK),
             None => None,
         }
     }
@@ -409,8 +410,9 @@ pub enum Command {
     /// Stops every download the profile has running.
     CancelDownload(String),
     /// Converts the profile's chosen books into its vault, unless Convert is off for it (see
-    /// [`Profile::convert_blocker`]); a refusal is a `Failed` event with the reason, after a
-    /// `VaultChecked` when the vault folder is gone.
+    /// [`Profile::convert_blocker`]). The answer is `ConversionStarted`, or for a refusal a
+    /// `Failed` event with the reason, after a `VaultChecked` when the vault folder is gone, then
+    /// `ConvertRefused`; it waits for the vault's drive.
     Convert(String),
     /// Stops the profile's conversion; its vault stays as it was.
     CancelConversion(String),
@@ -467,7 +469,10 @@ pub enum Event {
         page: String,
         released: String,
     },
-    /// The profile's conversion started.
+    /// The profile's [`Command::Convert`] was refused. Sent after the `Failed` with the reason,
+    /// which does not say what it answers.
+    ConvertRefused(String),
+    /// The profile's conversion started: its vault was there and the holding folder is made.
     ConversionStarted(String),
     /// One line the converter printed, stdout and stderr alike, in the order it printed them.
     ConversionLog {
@@ -552,6 +557,8 @@ pub struct ConvertedNotes {
 const WAIT_FOR_CONVERSION: &str = "Wait for the conversion to finish.";
 /// Why Convert is off while the profile's vault folder is gone.
 const FIND_THE_VAULT: &str = "Find the vault folder first.";
+/// Why Convert is off while no book is chosen.
+const CHOOSE_A_BOOK: &str = "Choose at least one book first.";
 
 /// The bundled converter of the app program at `app`: in the `converter` folder beside it, or
 /// where the Linux packages (`usr/lib/vault-forge`) keep it. Beside the app when none is there.
@@ -677,8 +684,13 @@ impl Engine {
             }),
             Command::Convert(id) => {
                 let shared = self.profiles.clone();
-                self.conversion
-                    .start(&profiles, shared, &self.game_data, &id)
+                let started = self
+                    .conversion
+                    .start(&profiles, shared, &self.game_data, &id);
+                if let Err(message) = started {
+                    conversion::refuse(&self.events, id, message);
+                }
+                Ok(())
             }
             Command::CancelConversion(id) => {
                 self.conversion.cancel(&id);

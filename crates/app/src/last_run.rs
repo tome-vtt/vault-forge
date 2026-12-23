@@ -82,7 +82,7 @@ impl LastRunView {
                 .collect();
             let refiltered = self.last_filter != Some(self.warnings_only);
             self.last_filter = Some(self.warnings_only);
-            log(ui, &lines, refiltered);
+            log(ui, run, &lines, refiltered);
         });
     }
 
@@ -239,7 +239,7 @@ fn warnings(ui: &mut egui::Ui, run: &LastRun, action: &mut Option<Action>) {
         }
         // ponytail: lays out every warning each frame; show rows lazily if a run has thousands.
         egui::ScrollArea::vertical()
-            .id_salt("warnings")
+            .id_salt(("warnings", run.started))
             .max_height(260.0)
             .auto_shrink([false, true])
             .show(ui, |ui| {
@@ -322,7 +322,7 @@ fn failed(ui: &mut egui::Ui, run: &LastRun, action: &mut Option<Action>) {
     card(ui, |ui| {
         head(ui, "Log", &date_time(run.started));
         let lines: Vec<&String> = run.log.iter().collect();
-        log(ui, &lines, false);
+        log(ui, run, &lines, false);
     });
 }
 
@@ -397,9 +397,9 @@ fn text_button(ui: &mut egui::Ui, text: &str) -> egui::Response {
     ui.add(egui::Button::new(theme::medium(text).color(accent)).frame(false))
 }
 
-/// The log's lines in the demo's raised box, 260 at most before it scrolls; `to_top` starts it
-/// at its first line.
-fn log(ui: &mut egui::Ui, lines: &[&String], to_top: bool) {
+/// The run's log lines in the demo's raised box, 260 at most before it scrolls. Each run keeps its
+/// own scroll position, so a new one opens at its first line; `to_top` goes back there.
+fn log(ui: &mut egui::Ui, run: &LastRun, lines: &[&String], to_top: bool) {
     let p = theme::palette(ui);
     egui::Frame::new()
         .fill(p.raised)
@@ -411,7 +411,7 @@ fn log(ui: &mut egui::Ui, lines: &[&String], to_top: bool) {
             if to_top {
                 area = area.vertical_scroll_offset(0.0);
             }
-            area.id_salt("log")
+            area.id_salt(("log", run.started))
                 .max_height(236.0)
                 .auto_shrink([false, true])
                 .show_rows(ui, height, lines.len(), |ui, rows| {
@@ -543,6 +543,23 @@ mod tests {
     }
 
     #[test]
+    fn every_mark_the_converter_prints_draws_in_a_log_line() {
+        // The marks in converter 3.3.7's `Msg.java` and `RpgDataConvertCli.java`.
+        // The harness panics on a character no font can draw.
+        for mark in [
+            "⏳", "✅", "❌", "⭐", "🃏", "🌟", "🍺", "🎉", "🎯", "👻", "👼", "💫", "📁", "📕",
+            "📘", "📚", "📰", "🔍", "🔧", "🔷", "🔸", "🖨", "🚧", "🛑", "🤓", "🧸", "🫣", "🫥",
+        ] {
+            let line = format!("{mark} WARN| Unresolved link");
+            let mut harness = egui_kittest::Harness::builder()
+                .with_context_setup(theme::install)
+                .build_ui(|ui| log_line(ui, &line));
+            harness.run();
+            harness.get_by_label(&line);
+        }
+    }
+
+    #[test]
     fn switching_the_log_filter_starts_the_log_at_its_top_and_it_still_scrolls() {
         // Built in memory: a stand-in run writes too few lines to scroll the log.
         let log = (1..=120)
@@ -616,5 +633,55 @@ mod tests {
         down(&mut harness, "WARN| warning 1");
         choose(&mut harness, "All lines");
         at_top(&harness, "INFO| line 1");
+    }
+
+    #[test]
+    fn a_new_runs_warnings_open_at_their_top() {
+        // Built in memory: a stand-in run gives too few warnings to scroll.
+        let warnings = (1..=60)
+            .map(|n| vault_forge_engine::Warning {
+                text: format!("warning {n}"),
+                step: String::new(),
+            })
+            .collect();
+        let run = LastRun {
+            started: SystemTime::UNIX_EPOCH,
+            seconds: 1,
+            converted: true,
+            exit_code: Some(0),
+            message: String::new(),
+            fix: None,
+            books: 1,
+            homebrew: 0,
+            folders: vec![("compendium/bestiary".into(), 1)],
+            warnings,
+            log: vec!["Done".into()],
+        };
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(1280.0, 1400.0))
+            .with_context_setup(theme::install)
+            .build_ui_state(
+                |ui, (view, run): &mut (LastRunView, LastRun)| {
+                    view.show(ui, Some(run));
+                },
+                (LastRunView::default(), run),
+            );
+        harness.run();
+        let first = harness.get_by_label("warning 1").rect();
+        harness.hover_at(first.center());
+        harness.run();
+        harness.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -400.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Unknown,
+            modifiers: egui::Modifiers::NONE,
+        });
+        harness.run_steps(8);
+        assert!(harness.get_by_label("warning 1").rect().top() < first.top() - 100.0);
+
+        harness.state_mut().1.started += Duration::from_secs(60);
+        harness.run();
+        assert_eq!(harness.get_by_label("warning 1").rect().top(), first.top());
     }
 }
