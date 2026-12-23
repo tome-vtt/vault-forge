@@ -301,20 +301,19 @@ fn prepare(
     images: Option<&Path>,
 ) -> Result<(ConverterConfig, [String; 2], serde_yaml_ng::Value), String> {
     Profiles::refresh_config(profiles, id, images)?;
+    let mut profile = profiles.lock().unwrap().get(id)?.clone();
     // With a book of the game data chosen, the conversion runs whatever the homebrew files hold,
     // so it shows as started before they are read.
-    let sources = profiles.lock().unwrap().get(id)?.config.sources.clone();
+    let sources = &profile.config.sources;
     if sources.book.is_empty() && sources.adventure.is_empty() {
-        Profiles::refresh_homebrew(profiles, id)?;
+        profile.homebrew_books = Profiles::refresh_homebrew(profiles, &profile);
     }
-    let profiles = profiles.lock().unwrap();
-    let profile = profiles.get(id)?;
     if profile.book_count() == 0 {
         return Err(crate::CHOOSE_A_BOOK.into());
     }
-    let checked = checked_folders(profile)?;
-    let file = profiles.conversion_config(id)?;
-    Ok((profile.config.clone(), checked, file))
+    let checked = checked_folders(&profile)?;
+    let file = profiles.lock().unwrap().conversion_config(id)?;
+    Ok((profile.config, checked, file))
 }
 
 /// Makes the conversion's holding folder in the vault, which is there, or says why not.

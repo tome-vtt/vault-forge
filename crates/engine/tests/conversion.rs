@@ -1669,6 +1669,32 @@ fn a_convert_is_refused_when_the_only_ticked_title_is_gone_from_its_homebrew_fil
     assert_eq!(homebrew_read(&lines), [as_config(&file)]);
 }
 
+#[test]
+fn a_convert_refused_while_the_only_ticked_homebrew_file_is_gone_runs_once_it_is_back() {
+    let address = serve_game_data();
+    let setup = setup(&address);
+    let file = brew(&setup, "MYSUP", true);
+    let id = with_homebrew(&setup, &[&file], &["MYSUP"]);
+    choose(&setup, &id, &[]);
+    // As on an unplugged drive.
+    let away = file.with_file_name("away.json");
+    std::fs::rename(&file, &away).unwrap();
+
+    setup.engine.send(Command::Convert(id.clone()));
+
+    let refused = refused_or_started(&setup.events);
+    assert!(
+        matches!(&refused, Event::Failed(m) if m == "Choose at least one book first."),
+        "{refused:?}"
+    );
+
+    // Plugged back in: no save is needed.
+    std::fs::rename(&away, &file).unwrap();
+    let (lines, converted, message) = convert(&setup, &id);
+    assert!(converted, "{message}");
+    assert_eq!(homebrew_read(&lines), [as_config(&file)]);
+}
+
 /// The Convert's refusal, or the first sign that it went ahead.
 fn refused_or_started(events: &Receiver<Event>) -> Event {
     loop {

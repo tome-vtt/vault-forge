@@ -307,26 +307,22 @@ impl Profiles {
         Ok(())
     }
 
-    /// Reads the titles in the profile's homebrew files again, since the files may have changed
-    /// since it was saved. Locks `profiles` itself, letting go while the files are read, as
-    /// [`Self::refresh_config`] does.
-    pub(crate) fn refresh_homebrew(profiles: &Mutex<Self>, id: &str) -> Result<(), String> {
-        let files = profiles
-            .lock()
-            .unwrap()
-            .get(id)?
-            .config
-            .sources
-            .homebrew
-            .clone();
-        let books = homebrew_books(&files);
-        let mut profiles = profiles.lock().unwrap();
-        // A save meanwhile that changed the files has read the new ones itself.
-        let same = |p: &&mut Profile| p.id == id && p.config.sources.homebrew == files;
-        if let Some(profile) = profiles.list.iter_mut().find(same) {
-            profile.homebrew_books = books;
+    /// Reads the titles in `profile`'s homebrew files again, since the files may have changed since
+    /// it was saved, and lists them in `profiles` too. While a file is gone, as on an unplugged
+    /// drive, the listed titles stay, so Convert is on once it is back. Locks `profiles` itself,
+    /// only once the files are read, as [`Self::refresh_config`] does.
+    pub(crate) fn refresh_homebrew(profiles: &Mutex<Self>, profile: &Profile) -> Vec<Book> {
+        let files = &profile.config.sources.homebrew;
+        let books = homebrew_books(files);
+        if files.iter().all(|f| f.is_file()) {
+            let mut profiles = profiles.lock().unwrap();
+            // A save meanwhile that changed the files has read the new ones itself.
+            let same = |p: &&mut Profile| p.id == profile.id && p.config.sources.homebrew == *files;
+            if let Some(listed) = profiles.list.iter_mut().find(same) {
+                listed.homebrew_books = books.clone();
+            }
         }
-        Ok(())
+        books
     }
 
     /// The profile's file as it is on disk, which a conversion hands the converter once it adds

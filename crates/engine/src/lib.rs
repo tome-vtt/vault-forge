@@ -221,7 +221,8 @@ impl Profile {
     }
 
     /// The homebrew files a conversion reads: each with a ticked title, and each with no book or
-    /// adventure to tick (or that cannot be read, so the converter reports it).
+    /// adventure to tick (or that cannot be read, so the converter reports it). It goes by
+    /// `homebrew_books`, which a conversion reads afresh first.
     pub(crate) fn homebrew_to_convert(&self) -> Vec<PathBuf> {
         let files = self.config.sources.homebrew.iter();
         let wanted = |file: &&PathBuf| {
