@@ -1695,6 +1695,117 @@ fn a_convert_refused_while_the_only_ticked_homebrew_file_is_gone_runs_once_it_is
     assert_eq!(homebrew_read(&lines), [as_config(&file)]);
 }
 
+/// Converts the profile, which has only homebrew titles ticked, and runs `meanwhile` while the
+/// conversion's first read of `file` waits, with `file` itself back as it was. Returns as
+/// [`convert`] does.
+#[cfg(unix)]
+fn convert_changed_during_the_homebrew_read(
+    setup: &Setup,
+    id: &str,
+    file: &Path,
+    meanwhile: impl FnOnce(),
+) -> (Vec<String>, bool, String) {
+    let json = std::fs::read(file).unwrap();
+    // A named pipe: a read of it waits until the test writes, and opening it to write waits until
+    // that read has begun.
+    std::fs::remove_file(file).unwrap();
+    let made = std::process::Command::new("mkfifo").arg(file).status();
+    assert!(made.unwrap().success());
+    setup.engine.send(Command::Convert(id.into()));
+    let (opened, pipe) = std::sync::mpsc::channel();
+    let path = file.to_path_buf();
+    std::thread::spawn(move || {
+        let _ = opened.send(std::fs::OpenOptions::new().write(true).open(path));
+    });
+    let pipe = pipe.recv_timeout(Duration::from_secs(30));
+    let mut pipe = pipe.expect("the homebrew file is read").unwrap();
+    let back = file.with_extension("back");
+    std::fs::write(&back, &json).unwrap();
+    std::fs::rename(&back, file).unwrap();
+    meanwhile();
+    pipe.write_all(&json).unwrap();
+    drop(pipe);
+    let mut lines = Vec::new();
+    loop {
+        match wait(&setup.events, |e| !matches!(e, Event::Failed(_))) {
+            Event::ConversionLog { line, .. } => lines.push(line),
+            Event::ConversionEnded {
+                converted, message, ..
+            } => return (lines, converted, message),
+            _ => {}
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn folders_changed_while_the_homebrew_is_read_get_the_new_notes_and_keep_the_old() {
+    let address = serve_game_data();
+    // Changed by a save in the app, then by hand in the profile's file.
+    for by_hand in [false, true] {
+        let setup = setup(&address);
+        fill(&setup.vault);
+        let file = brew(&setup, "MYSUP", true);
+        let id = with_homebrew(&setup, &[&file], &["MYSUP"]);
+        choose(&setup, &id, &[]);
+        wait(&setup.events, |e| matches!(e, Event::ProfileSaved(_)));
+
+        let (_, converted, message) =
+            convert_changed_during_the_homebrew_read(&setup, &id, &file, || {
+                if by_hand {
+                    let config = setup.engine.profile_file(&id);
+                    let saved = std::fs::read_to_string(&config).unwrap();
+                    let edited = saved.replace("rules: rules/", "rules: NewRules/");
+                    assert_ne!(edited, saved);
+                    std::fs::write(&config, edited).unwrap();
+                } else {
+                    let mut profile = setup.engine.profiles().remove(0);
+                    profile.config.paths.rules = "NewRules/".into();
+                    setup.engine.send(Command::SaveProfile(profile));
+                    wait(&setup.events, |e| matches!(e, Event::ProfileSaved(_)));
+                }
+            });
+
+        assert!(converted, "{message}");
+        let vault = &setup.vault;
+        assert!(vault.join("rules/old.md").is_file(), "by hand: {by_hand}");
+        let new = vault.join("NewRules/conditions.md");
+        assert!(new.is_file(), "by hand: {by_hand}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn homebrew_changed_by_a_save_while_it_is_read_is_what_converts_and_is_listed() {
+    let address = serve_game_data();
+    for game_books in [vec![], vec!["XPHB".to_owned()]] {
+        let setup = setup(&address);
+        let file = brew(&setup, "MYSUP", true);
+        let other = brew(&setup, "OTHER", true);
+        let id = with_homebrew(&setup, &[&file], &["MYSUP"]);
+        choose(&setup, &id, &[]);
+        wait(&setup.events, |e| matches!(e, Event::ProfileSaved(_)));
+
+        let (lines, converted, message) =
+            convert_changed_during_the_homebrew_read(&setup, &id, &file, || {
+                let mut profile = setup.engine.profiles().remove(0);
+                profile.config.sources.homebrew = vec![other.clone()];
+                profile.config.sources.book = game_books.clone();
+                profile.homebrew_chosen = vec!["OTHER".into()];
+                setup.engine.send(Command::SaveProfile(profile));
+                wait(&setup.events, |e| matches!(e, Event::ProfileSaved(_)));
+            });
+
+        assert!(converted, "{message}");
+        assert_eq!(homebrew_read(&lines), [as_config(&other)]);
+        let run = setup.engine.last_run(&id).unwrap();
+        assert_eq!((run.books, run.homebrew), (game_books.len() + 1, 1));
+        let listed = setup.engine.profiles().remove(0).homebrew_books;
+        let listed: Vec<_> = listed.into_iter().map(|b| b.code).collect();
+        assert_eq!(listed, ["OTHER", "OTHER-ADV"]);
+    }
+}
+
 /// The Convert's refusal, or the first sign that it went ahead.
 fn refused_or_started(events: &Receiver<Event>) -> Event {
     loop {
