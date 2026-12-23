@@ -59,8 +59,8 @@ impl Conversion {
     /// The vault folder is looked for first on the conversion's worker thread; only once it is
     /// there does the worker refresh and check the profile's file (`shared`: `profiles`, as the
     /// worker locks it) and make the holding folder, then send [`Event::ConversionStarted`], or a
-    /// refusal (see [`refuse`]); the homebrew pictures are searched for there too, before the converter
-    /// starts. A converter that cannot start ends the conversion with no last run.
+    /// refusal (see [`refuse`]); the homebrew pictures are searched for there too, before the
+    /// converter starts. A converter that cannot start ends the conversion with no last run.
     pub(crate) fn start(
         &self,
         profiles: &Profiles,

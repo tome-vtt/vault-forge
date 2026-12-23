@@ -912,7 +912,8 @@ impl App {
     }
 
     /// Whether the profile's Convert was pressed and still waits for the Engine, which looks at
-    /// the vault first. A press for a vault or folders the profile has since left does not count.
+    /// the vault first. A press not sent on yet no longer counts once the profile leaves its vault
+    /// or folders, as its answer converts nothing.
     fn looking_at_vault(&self, profile: &Profile) -> bool {
         let asked = self
             .convert_asked
@@ -1847,14 +1848,15 @@ mod tests {
         // No converted notes in a gone vault, so Convert follows the answer.
         forward_notes(&heard, &events, |_, notes| notes.is_none());
         harness.run();
-        forward(&heard, &events, |e| {
-            matches!(e, Event::VaultChecked { found: false, .. })
-        });
+        forward(&heard, &events, |e| matches!(e, Event::ConvertRefused(_)));
+        game_data(&events, ready());
         harness.run();
 
         harness.get_by_label("Can't find it");
         harness.get_by_label("Look again");
         harness.get_by_label("Choose vault");
+        // Held for the missing vault now, not for the answer.
+        assert!(harness.query_by_label("Looking at the vault…").is_none());
         assert!(convert_disabled(&harness));
     }
 
@@ -2314,11 +2316,21 @@ mod tests {
         looking(&harness);
 
         let id = harness.state().engine.profiles()[0].id.clone();
-        events.send(Event::ConversionStarted(id)).unwrap();
+        events.send(Event::ConversionStarted(id.clone())).unwrap();
         // The animated progress bar repaints every frame, so the screen never settles.
         harness.run_steps(2);
         assert!(harness.query_by_label("Looking at the vault…").is_none());
         harness.get_by_label("Converting…");
+
+        let ended = Event::ConversionEnded {
+            id,
+            converted: true,
+            message: "Converted.".into(),
+        };
+        events.send(ended).unwrap();
+        harness.run();
+        assert!(harness.query_by_label("Looking at the vault…").is_none());
+        assert!(!convert_disabled(&harness));
     }
 
     #[test]
