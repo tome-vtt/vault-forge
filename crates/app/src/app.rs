@@ -2652,6 +2652,53 @@ mod tests {
         assert_eq!(fix.x0, headline.x0, "lined up with the text");
     }
 
+    /// Scrolls the Last run log down, converts again, and expects the new run's log at its top.
+    fn a_new_run_opens_its_log_at_the_top(books: &[String]) {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut harness, events, heard) = harness_after_run(dir.path(), 1280.0, books);
+        let id = harness.state().engine.profiles()[0].id.clone();
+        let old = harness.state().engine.last_run(&id).unwrap();
+        // How far the log's first line sits below the card's heading; `None` once scrolled away.
+        let below_heading = |harness: &Harness<'_, App>, line: &str| {
+            let heading = harness.get_by_label("Log").rect().top();
+            let line = harness.query_by_label(line)?;
+            Some((line.rect().top() - heading).round())
+        };
+        open_last_run(&mut harness);
+        // The heading, not the line: scrolling to the line would also move the log.
+        harness.get_by_label("Log").scroll_to_me();
+        harness.run();
+        let top = below_heading(&harness, &old.log[0]);
+        assert!(top.is_some());
+        let inside = harness.get_by_label(&old.log[0]).rect().center();
+        wheel(&harness, inside, -2_000.0);
+        harness.run_steps(8);
+        assert_eq!(below_heading(&harness, &old.log[0]), None, "scrolled down");
+
+        harness.state().engine.send(Command::Convert(id.clone()));
+        forward(&heard, &events, |e| {
+            matches!(e, Event::ConversionEnded { .. })
+        });
+        harness.run();
+        open_last_run(&mut harness);
+        let new = harness.state().engine.last_run(&id).unwrap();
+        assert_ne!(new.started, old.started);
+        assert_eq!(below_heading(&harness, &new.log[0]), top);
+    }
+
+    #[test]
+    fn a_new_converted_runs_log_opens_at_its_top() {
+        a_new_run_opens_its_log_at_the_top(&converted_books());
+    }
+
+    #[test]
+    fn a_new_failed_runs_log_opens_at_its_top() {
+        // The stand-in ends with exit code 2 once its notes are written, so its log is long.
+        let mut books = converted_books();
+        books.push("EXIT2".into());
+        a_new_run_opens_its_log_at_the_top(&books);
+    }
+
     #[test]
     fn a_profile_made_again_after_a_delete_has_no_last_run() {
         let dir = tempfile::tempdir().unwrap();
