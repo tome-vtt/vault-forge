@@ -2,6 +2,7 @@
 //! `converter` folder beside the app's program: the native converter for one platform, its
 //! Apache-2.0 LICENSE and the release's examples (templates, admonitions, CSS snippets). Every
 //! download's sha256 must match its pin in the Engine, or the step fails and writes nothing.
+//! It also puts the licences of the app's fonts in a `font-licences` folder there.
 //!
 //! `cargo run -p vault-forge-bundle -- <folder of the app's program> [platform]`, the platform
 //! defaulting to the one it runs on.
@@ -13,6 +14,16 @@ use std::process::ExitCode;
 use vault_forge_engine::{ADMONITIONS_STYLES, CONVERTER_SHA256, CONVERTER_VERSION, CSS_SNIPPET};
 
 const RELEASES: &str = "https://github.com/ebullient/ttrpg-convert-cli/releases/download";
+
+/// The licence of each font compiled into the app, which must ship with every copy of it.
+/// `installer/smoke-test.ps1` checks for these names.
+const FONT_LICENCES: [(&str, &str); 2] = [
+    ("IBM-Plex-OFL.txt", include_str!("../../app/fonts/OFL.txt")),
+    (
+        "Noto-Emoji-OFL.txt",
+        include_str!("../../app/fonts/OFL-NotoEmoji.txt"),
+    ),
+];
 
 fn main() -> ExitCode {
     let mut args = std::env::args().skip(1);
@@ -47,7 +58,7 @@ fn host() -> Option<&'static str> {
 }
 
 /// Downloads the platform's converter and the examples from the release at `base`, checks both
-/// against `pins`, and only then replaces `out/converter` with them.
+/// against `pins`, and only then replaces `out/converter` with them and writes the font licences.
 fn bundle(base: &str, pins: &[(&str, &str)], platform: &str, out: &Path) -> Result<(), String> {
     let native = fetch(base, pins, platform)?;
     let examples = fetch(base, pins, "examples")?;
@@ -102,6 +113,13 @@ fn bundle(base: &str, pins: &[(&str, &str)], platform: &str, out: &Path) -> Resu
         }
         let mut file = fs::File::create(path).map_err(|e| failed(&e))?;
         io::copy(&mut entry, &mut file).map_err(|e| failed(&e))?;
+    }
+
+    let failed = |e: io::Error| format!("Could not bundle the font licences: {e}");
+    let into = out.join("font-licences");
+    fs::create_dir_all(&into).map_err(failed)?;
+    for (name, text) in FONT_LICENCES {
+        fs::write(into.join(name), text).map_err(failed)?;
     }
     Ok(())
 }
@@ -253,6 +271,28 @@ mod tests {
                 .permissions()
                 .mode();
             assert_eq!(mode & 0o111, 0o111, "executable");
+        }
+    }
+
+    #[test]
+    fn bundles_the_licence_of_each_font_in_the_app() {
+        let (base, native, examples) = release();
+        let out = tempfile::tempdir().unwrap();
+        let pins = [
+            ("linux-x86_64", sha256(&native)),
+            ("examples", sha256(&examples)),
+        ];
+        let pins = pins.each_ref().map(|(n, s)| (*n, s.as_str()));
+
+        bundle(&base, &pins, "linux-x86_64", out.path()).unwrap();
+
+        for (file, copyright) in [
+            ("IBM-Plex-OFL.txt", "Copyright © 2017 IBM Corp."),
+            ("Noto-Emoji-OFL.txt", "Copyright 2013 Google LLC"),
+        ] {
+            let text = fs::read_to_string(out.path().join("font-licences").join(file)).unwrap();
+            assert!(text.starts_with(copyright), "{file}");
+            assert!(text.contains("SIL OPEN FONT LICENSE Version 1.1"), "{file}");
         }
     }
 

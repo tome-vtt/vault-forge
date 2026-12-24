@@ -29,13 +29,16 @@ zbus = { version = "6.6.0", default-features = false, features = ["default-rt", 
 windows-sys = { version = "0.61.2", features = ["Win32_UI_WindowsAndMessaging"] }
 
 # The Linux packages, made by cargo-packager once the release build and the bundle step
-# have put the app and its converter in target/release. Paths are from this folder.
+# have put the app, its converter and its font licences in target/release. Paths are from this folder.
 [package.metadata.packager]
 product-name = "Vault Forge"
 identifier = "io.github.tome-vtt.vault-forge"
 description = "Turns your own 5eTools or Pathfinder 2e data into Obsidian notes."
 out-dir = "../../target/packages"
 binaries-dir = "../../target/release"
-resources = [{ src = "../../target/release/converter", target = "converter" }]
+resources = [
+    { src = "../../target/release/converter", target = "converter" },
+    { src = "../../target/release/font-licences", target = "font-licences" },
+]
 category = "Utility"
 icons = ["icons/vault-forge-arcane.png"]
