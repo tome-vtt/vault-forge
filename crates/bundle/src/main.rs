@@ -2,7 +2,7 @@
 //! `converter` folder beside the app's program: the native converter for one platform, its
 //! Apache-2.0 LICENSE and the release's examples (templates, admonitions, CSS snippets). Every
 //! download's sha256 must match its pin in the Engine, or the step fails and writes nothing.
-//! It also puts the licences of the app's fonts in a `font-licences` folder there.
+//! It also puts the IBM Plex and Noto Emoji licences in a `font-licences` folder there.
 //!
 //! `cargo run -p vault-forge-bundle -- <folder of the app's program> [platform]`, the platform
 //! defaulting to the one it runs on.
@@ -15,7 +15,7 @@ use vault_forge_engine::{ADMONITIONS_STYLES, CONVERTER_SHA256, CONVERTER_VERSION
 
 const RELEASES: &str = "https://github.com/ebullient/ttrpg-convert-cli/releases/download";
 
-/// The licence of each font compiled into the app, which must ship with every copy of it.
+/// The licence of each font in `crates/app/fonts`, which must ship with every copy of the app.
 /// `installer/smoke-test.ps1` checks for these names.
 const FONT_LICENCES: [(&str, &str); 2] = [
     ("IBM-Plex-OFL.txt", include_str!("../../app/fonts/OFL.txt")),
@@ -275,7 +275,7 @@ mod tests {
     }
 
     #[test]
-    fn bundles_the_licence_of_each_font_in_the_app() {
+    fn bundles_the_ibm_plex_and_noto_emoji_licences() {
         let (base, native, examples) = release();
         let out = tempfile::tempdir().unwrap();
         let pins = [

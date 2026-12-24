@@ -38,7 +38,7 @@ Converting needs the converter in a `converter` folder where the app looks for i
 on Windows and in development builds, and in `usr/lib/vault-forge/converter` in the .deb and the AppImage. The bundle step downloads the pinned
 ttrpg-convert-cli release for your platform, checks its sha256 and puts the converter, its licence
 and the release's examples in a `converter` folder in the folder you name. It also puts the
-licences of the app's fonts in a `font-licences` folder there. A checksum that differs
+IBM Plex and Noto Emoji licences in a `font-licences` folder there. A checksum that differs
 from the pin fails the step. The version and checksums are pinned in `crates/engine/src/lib.rs`.
 CI runs the bundle step for `windows-x86_64` and `linux-x86_64` on every pull
 request and every push to `development` and `master`, so a changed download fails the build.

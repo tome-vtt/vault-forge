@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Release smoke test for Linux: unpacks a package, checks its icon, and runs
-# installer/smoke-test.ps1, the Windows release's own test, on the converter folder inside it.
+# installer/smoke-test.ps1, the Windows release's own test, on the app folder inside it.
 # Usage: smoke-test.sh <package>, an .AppImage or .deb. Needs pwsh, which every GitHub-hosted
 # runner has.
 set -euo pipefail
@@ -13,7 +13,7 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 cd "$work"
 
-# The folder holding converter/, where each package keeps it.
+# The folder holding converter/ and font-licences/, where each package keeps it.
 case "$package" in
   *.AppImage)
     "$package" --appimage-extract >/dev/null
