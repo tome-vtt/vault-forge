@@ -1,8 +1,15 @@
-# Checks the converter folder holds the converter, its LICENSE and the examples, then runs the real
-# bundled converter once on the tiny sample in smoke/ and fails unless it exits 0 and writes notes.
-# Usage: pwsh installer/smoke-test.ps1 <folder holding the app and converter/>
+# Checks the font licences are there and the converter folder holds the converter, its LICENSE and
+# the examples, then runs the real bundled converter once on the tiny sample in smoke/ and fails
+# unless it exits 0 and writes notes.
+# Usage: pwsh installer/smoke-test.ps1 <folder holding converter/ and font-licences/>
 param([Parameter(Mandatory)] [string] $AppFolder)
 $ErrorActionPreference = 'Stop'
+
+# FONT_LICENCES in crates/bundle/src/main.rs.
+foreach ($file in 'IBM-Plex-OFL.txt', 'Noto-Emoji-OFL.txt') {
+    $path = Join-Path $AppFolder "font-licences/$file"
+    if (-not (Test-Path $path -PathType Leaf)) { throw "No font licence $file at $path" }
+}
 
 # Where the Engine looks for it (bundled_converter_for in crates/engine/src/lib.rs).
 $converter = Join-Path $AppFolder "converter/ttrpg-convert$(if ($IsWindows) { '.exe' })"
