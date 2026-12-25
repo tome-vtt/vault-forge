@@ -49,8 +49,10 @@ cargo run -p vault-forge-bundle -- target/debug
 
 ## Releasing
 
-Tag `development` with the version to ship, such as `v1.2.3`, and push the tag. Nothing else:
-no version-bump commit comes first. The tag sets the shipped version: the version in `Cargo.toml`
+Cut a `release/vX.Y.Z` branch from `development`, open a pull request from it into `master`, and
+merge it with a merge commit. Once master CI on that merge commit is green, tag that commit with
+the version to ship, such as `v1.2.3`, and push the tag. Never tag `development`. No version-bump
+commit comes first. The tag sets the shipped version: the version in `Cargo.toml`
 on `development` is not the release version. `installer/stamp-version.ps1` writes the tag's version
 into `Cargo.toml` on the runner before the build, so the app, its About screen and release check,
 and the installer all carry it; nothing is committed back. A tag that is not `vX.Y.Z` or
