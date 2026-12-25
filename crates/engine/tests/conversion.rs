@@ -134,6 +134,20 @@ fn wait(events: &Receiver<Event>, wanted: impl Fn(&Event) -> bool) -> Event {
     }
 }
 
+/// The Engine's answer to a command sent while a conversion runs: the next event that is not the
+/// conversion's own progress or log, which may arrive at any time.
+fn reply(events: &Receiver<Event>) -> Event {
+    loop {
+        let event = events.recv_timeout(Duration::from_secs(30)).unwrap();
+        if !matches!(
+            event,
+            Event::ConversionProgress { .. } | Event::ConversionLog { .. }
+        ) {
+            return event;
+        }
+    }
+}
+
 /// The notes an earlier conversion left in the profile's vault, as the Engine answers them.
 fn converted_notes(setup: &Setup, id: &str) -> Option<vault_forge_engine::ConvertedNotes> {
     setup.engine.send(Command::FindConvertedNotes(id.into()));
@@ -380,7 +394,7 @@ fn a_second_conversion_is_refused_while_one_runs() {
         |e| matches!(e, Event::ConversionLog { line, .. } if line == "Waiting"),
     );
     setup.engine.send(Command::Convert(second));
-    let refused = setup.events.recv_timeout(Duration::from_secs(30)).unwrap();
+    let refused = reply(&setup.events);
 
     assert!(
         matches!(&refused, Event::Failed(m) if m == "Another profile is converting."),
@@ -436,7 +450,7 @@ fn the_game_data_a_conversion_reads_stays_until_it_ends() {
     );
     let refused = |command| {
         setup.engine.send(command);
-        let reply = setup.events.recv_timeout(Duration::from_secs(30)).unwrap();
+        let reply = reply(&setup.events);
         assert!(
             matches!(&reply, Event::Failed(m) if m == "Wait for the conversion to finish."),
             "{reply:?}"
@@ -459,7 +473,7 @@ fn the_game_data_a_conversion_reads_stays_until_it_ends() {
     moved.address = "http://127.0.0.1:1/other.zip".into();
     refused(Command::SaveProfile(moved));
     setup.engine.send(Command::SaveProfile(same));
-    let reply = setup.events.recv_timeout(Duration::from_secs(30)).unwrap();
+    let reply = reply(&setup.events);
     assert!(matches!(reply, Event::ProfileSaved(_)), "{reply:?}");
 
     setup.engine.send(Command::CancelConversion(first));
