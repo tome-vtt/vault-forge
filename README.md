@@ -37,7 +37,8 @@ cargo test
 Converting needs the converter in a `converter` folder where the app looks for it: beside the app
 on Windows and in development builds, and in `usr/lib/vault-forge/converter` in the .deb and the AppImage. The bundle step downloads the pinned
 ttrpg-convert-cli release for your platform, checks its sha256 and puts the converter, its licence
-and the release's examples in a `converter` folder in the folder you name. A checksum that differs
+and the release's examples in a `converter` folder in the folder you name. It also puts the
+IBM Plex and Noto Emoji licences in a `font-licences` folder there. A checksum that differs
 from the pin fails the step. The version and checksums are pinned in `crates/engine/src/lib.rs`.
 CI runs the bundle step for `windows-x86_64` and `linux-x86_64` on every pull
 request and every push to `development` and `master`, so a changed download fails the build.
@@ -48,15 +49,18 @@ cargo run -p vault-forge-bundle -- target/debug
 
 ## Releasing
 
-Tag `development` with the version to ship, such as `v1.2.3`, and push the tag. Nothing else:
-no version-bump commit comes first. The tag sets the shipped version: the version in `Cargo.toml`
+Cut a `release/vX.Y.Z` branch from `development`, open a pull request from it into `master`, and
+merge it with a merge commit. Once master CI on that merge commit is green, tag that commit with
+the version to ship, such as `v1.2.3`, and push the tag. Never tag `development`. No version-bump
+commit comes first. The tag sets the shipped version: the version in `Cargo.toml`
 on `development` is not the release version. `installer/stamp-version.ps1` writes the tag's version
 into `Cargo.toml` on the runner before the build, so the app, its About screen and release check,
 and the installer all carry it; nothing is committed back. A tag that is not `vX.Y.Z` or
 `vX.Y.Z-suffix` is refused. A tag with a suffix, such as `v1.2.3-rc.1`, publishes a pre-release,
 which the app's release check ignores; it ships as its dotted base version, `1.2.3`.
 `.github/workflows/release.yml` then builds the app and its bundled converter on GitHub's Windows
-runner, checks the converter, its licence and the examples are in its `converter` folder, and runs
+runner, checks the font licences are in its `font-licences` folder, checks the converter, its
+licence and the examples are in its `converter` folder, and runs
 the real converter once on the tiny sample in `installer/smoke/`. Then
 `installer/sign-and-package.ps1` signs the app, builds a per-user installer with Silk Setup
 (`installer/vault-forge.toml`), signs it and verifies both signatures. Only then does the workflow
@@ -67,7 +71,7 @@ release build, the bundle step into `target/release`, then
 [cargo-packager](https://github.com/crabnebula-dev/cargo-packager), set up in
 `crates/app/Cargo.toml`, makes the AppImage and the .deb in `target/packages`.
 `packaging/smoke-test.sh <package>` unpacks each one, checks it carries the arcane icon, and runs
-the same smoke test on the converter inside it. A package that fails stops the release: nothing
+the same smoke test on the font licences and converter inside it. A package that fails stops the release: nothing
 is published.
 
 The workflow needs a `release` environment holding the Azure signing variables TomeVTT's desktop
@@ -75,7 +79,8 @@ release uses (`AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`,
 `AZURE_CODESIGNING_ACCOUNT`, `AZURE_CODESIGNING_PROFILE`, `AZURE_CODESIGNING_ENDPOINT`). The Azure
 app registration also needs a federated credential for
 `repo:tome-vtt@327674520/vault-forge@1438533202:environment:release` (the org uses ID-based subjects), and the repository needs the `SILK_SETUP_TOKEN`
-secret. The smoke test also runs on its own, given the folder that holds the `converter` folder:
+secret. The smoke test also runs on its own, given the folder that holds the `converter` and
+`font-licences` folders:
 
 ```powershell
 pwsh installer/smoke-test.ps1 target/debug
@@ -84,4 +89,5 @@ pwsh installer/smoke-test.ps1 target/debug
 ## Licence
 
 Vault Forge is licensed under either of [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your
-option. The bundled ttrpg-convert-cli is Apache-2.0 and ships with its own licence.
+option. The bundled ttrpg-convert-cli is Apache-2.0 and ships with its own licence. The IBM Plex and
+Noto Emoji fonts in the app are under the SIL Open Font License 1.1 and ship with their licences.
