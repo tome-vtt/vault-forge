@@ -22,7 +22,7 @@ zip = { version = "9.10.0", default-features = false }
 
 # The OS colour scheme on Linux, where the window layer does not report it.
 [target.'cfg(target_os = "linux")'.dependencies]
-zbus = { version = "6.8.0", default-features = false, features = ["default-rt", "proxy"] }
+zbus = { version = "6.6.0", default-features = false, features = ["default-rt", "proxy"] }
 
 # The OS reduced-motion setting, which no window layer reports.
 [target.'cfg(windows)'.dependencies]
