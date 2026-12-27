@@ -92,4 +92,5 @@ Vault Forge is licensed under either of [MIT](LICENSE-MIT) or [Apache-2.0](LICEN
 option. The bundled ttrpg-convert-cli is Apache-2.0 and ships with its own licence. The IBM Plex and
 Noto Emoji fonts in the app are under the SIL Open Font License 1.1. egui's own fonts in the app are
 Hack (MIT and Bitstream Vera licences), Ubuntu Light (Ubuntu Font Licence 1.0) and egui-icons (MIT).
-The Linux app also contains Cantarell (SIL Open Font License 1.1) for its window title bar. Each font's licence ships with the app.
+The Linux app also contains Cantarell (SIL Open Font License 1.1) for its window title bar. Each
+font's licence ships with the app.
