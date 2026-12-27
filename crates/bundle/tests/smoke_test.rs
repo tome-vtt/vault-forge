@@ -3,12 +3,13 @@
 use std::path::Path;
 use std::process::Command;
 
-const FONT_LICENCES: [&str; 5] = [
+const FONT_LICENCES: [&str; 6] = [
     "IBM-Plex-OFL.txt",
     "Noto-Emoji-OFL.txt",
     "Hack.txt",
     "Ubuntu-UFL.txt",
     "egui-icons-MIT.txt",
+    "Cantarell-OFL.txt",
 ];
 
 /// Runs the smoke test on a folder holding only these font licences and no converter, which

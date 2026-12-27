@@ -19,7 +19,7 @@ a user's own 5eTools or Pf2eTools data into Obsidian notes. Three crates:
   profiles, game data downloads, conversion, the last run, the release check.
 - `crates/app` (`vault-forge`): the screens. They only ask the Engine.
 - `crates/bundle` (`vault-forge-bundle`): a build step that puts the pinned converter and the
-  licence of each font in the app, egui's own fonts included, beside the app.
+  licence of each font in the app, its libraries' fonts included, beside the app.
 
 ## Layer rules
 

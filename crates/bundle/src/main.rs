@@ -16,9 +16,10 @@ use vault_forge_engine::{ADMONITIONS_STYLES, CONVERTER_SHA256, CONVERTER_VERSION
 const RELEASES: &str = "https://github.com/ebullient/ttrpg-convert-cli/releases/download";
 
 /// The licence of each font in the app, which must ship with every copy of it: those in
-/// `crates/app/fonts`, then egui's own, copied from its `epaint_default_fonts` crate.
+/// `crates/app/fonts`, then those that its libraries put in the program. A text without a
+/// copyright notice has its font's own notice added at the top.
 /// `installer/smoke-test.ps1` checks for these names.
-const FONT_LICENCES: [(&str, &str); 5] = [
+const FONT_LICENCES: [(&str, &str); 6] = [
     ("IBM-Plex-OFL.txt", include_str!("../../app/fonts/OFL.txt")),
     (
         "Noto-Emoji-OFL.txt",
@@ -36,6 +37,11 @@ const FONT_LICENCES: [(&str, &str); 5] = [
     (
         "egui-icons-MIT.txt",
         include_str!("../../app/fonts/egui/emoji-icon-font-mit-license.txt"),
+    ),
+    // The Linux window's title bar font, from winit's sctk-adwaita.
+    (
+        "Cantarell-OFL.txt",
+        include_str!("../../app/fonts/OFL-Cantarell.txt"),
     ),
 ];
 
@@ -310,12 +316,13 @@ mod tests {
                 "The work in the Hack project is Copyright 2018",
                 "BITSTREAM VERA LICENSE",
             ),
-            ("Ubuntu-UFL.txt", "-----", ufl),
+            ("Ubuntu-UFL.txt", "Copyright 2011 Canonical Ltd.", ufl),
             (
                 "egui-icons-MIT.txt",
                 "MIT License",
                 "Copyright (c) 2014 John Slegers",
             ),
+            ("Cantarell-OFL.txt", "Copyright (c) 2009-2011, ", ofl),
         ] {
             let text = fs::read_to_string(out.path().join("font-licences").join(file))
                 .unwrap_or_else(|e| panic!("{file}: {e}"));
