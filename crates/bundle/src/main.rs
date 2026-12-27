@@ -2,7 +2,7 @@
 //! `converter` folder beside the app's program: the native converter for one platform, its
 //! Apache-2.0 LICENSE and the release's examples (templates, admonitions, CSS snippets). Every
 //! download's sha256 must match its pin in the Engine, or the step fails and writes nothing.
-//! It also puts the IBM Plex and Noto Emoji licences in a `font-licences` folder there.
+//! It also puts the licence of each font in the app in a `font-licences` folder there.
 //!
 //! `cargo run -p vault-forge-bundle -- <folder of the app's program> [platform]`, the platform
 //! defaulting to the one it runs on.
@@ -15,13 +15,27 @@ use vault_forge_engine::{ADMONITIONS_STYLES, CONVERTER_SHA256, CONVERTER_VERSION
 
 const RELEASES: &str = "https://github.com/ebullient/ttrpg-convert-cli/releases/download";
 
-/// The licence of each font in `crates/app/fonts`, which must ship with every copy of the app.
+/// The licence of each font in the app, which must ship with every copy of it: those in
+/// `crates/app/fonts`, then egui's own, copied from its `epaint_default_fonts` crate.
 /// `installer/smoke-test.ps1` checks for these names.
-const FONT_LICENCES: [(&str, &str); 2] = [
+const FONT_LICENCES: [(&str, &str); 5] = [
     ("IBM-Plex-OFL.txt", include_str!("../../app/fonts/OFL.txt")),
     (
         "Noto-Emoji-OFL.txt",
         include_str!("../../app/fonts/OFL-NotoEmoji.txt"),
+    ),
+    (
+        "Hack.txt",
+        include_str!("../../app/fonts/egui/Hack-Regular.txt"),
+    ),
+    (
+        "Ubuntu-UFL.txt",
+        include_str!("../../app/fonts/egui/UFL.txt"),
+    ),
+    // egui-icons is a subset of emoji-icon-font.
+    (
+        "egui-icons-MIT.txt",
+        include_str!("../../app/fonts/egui/emoji-icon-font-mit-license.txt"),
     ),
 ];
 
@@ -275,7 +289,7 @@ mod tests {
     }
 
     #[test]
-    fn bundles_the_ibm_plex_and_noto_emoji_licences() {
+    fn bundles_the_licence_of_every_font_in_the_app() {
         let (base, native, examples) = release();
         let out = tempfile::tempdir().unwrap();
         let pins = [
@@ -286,13 +300,27 @@ mod tests {
 
         bundle(&base, &pins, "linux-x86_64", out.path()).unwrap();
 
-        for (file, copyright) in [
-            ("IBM-Plex-OFL.txt", "Copyright © 2017 IBM Corp."),
-            ("Noto-Emoji-OFL.txt", "Copyright 2013 Google LLC"),
+        let ofl = "SIL OPEN FONT LICENSE Version 1.1";
+        let ufl = "UBUNTU FONT LICENCE Version 1.0";
+        for (file, opening, licence) in [
+            ("IBM-Plex-OFL.txt", "Copyright © 2017 IBM Corp.", ofl),
+            ("Noto-Emoji-OFL.txt", "Copyright 2013 Google LLC", ofl),
+            (
+                "Hack.txt",
+                "The work in the Hack project is Copyright 2018",
+                "BITSTREAM VERA LICENSE",
+            ),
+            ("Ubuntu-UFL.txt", "-----", ufl),
+            (
+                "egui-icons-MIT.txt",
+                "MIT License",
+                "Copyright (c) 2014 John Slegers",
+            ),
         ] {
-            let text = fs::read_to_string(out.path().join("font-licences").join(file)).unwrap();
-            assert!(text.starts_with(copyright), "{file}");
-            assert!(text.contains("SIL OPEN FONT LICENSE Version 1.1"), "{file}");
+            let text = fs::read_to_string(out.path().join("font-licences").join(file))
+                .unwrap_or_else(|e| panic!("{file}: {e}"));
+            assert!(text.starts_with(opening), "{file}");
+            assert!(text.contains(licence), "{file}");
         }
     }
 

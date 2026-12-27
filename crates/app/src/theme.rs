@@ -967,6 +967,15 @@ mod tests {
         (track_rect, bars)
     }
 
+    /// When egui changes its fonts, change their licences in `FONT_LICENCES` in
+    /// `crates/bundle/src/main.rs` too: each must ship with the app.
+    #[test]
+    fn eguis_own_fonts_are_the_ones_whose_licences_ship() {
+        let fonts = FontDefinitions::default().font_data;
+        let names: Vec<_> = fonts.keys().collect();
+        assert_eq!(names, ["Hack", "Ubuntu-Light", "egui-icons"]);
+    }
+
     #[test]
     fn a_pill_is_20_tall_and_fully_rounded_in_12px_medium_type() {
         let mut harness = Harness::builder()
