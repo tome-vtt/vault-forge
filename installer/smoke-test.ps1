@@ -6,7 +6,7 @@ param([Parameter(Mandatory)] [string] $AppFolder)
 $ErrorActionPreference = 'Stop'
 
 # FONT_LICENCES in crates/bundle/src/main.rs.
-foreach ($file in 'IBM-Plex-OFL.txt', 'Noto-Emoji-OFL.txt') {
+foreach ($file in 'IBM-Plex-OFL.txt', 'Noto-Emoji-OFL.txt', 'Hack.txt', 'Ubuntu-UFL.txt', 'egui-icons-MIT.txt', 'Cantarell-OFL.txt') {
     $path = Join-Path $AppFolder "font-licences/$file"
     if (-not (Test-Path $path -PathType Leaf)) { throw "No font licence $file at $path" }
 }
