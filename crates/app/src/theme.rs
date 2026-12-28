@@ -140,8 +140,8 @@ pub fn install(ctx: &egui::Context) {
             .font_data
             .insert(name.into(), Arc::new(FontData::from_static(bytes)));
     }
-    // The marks the converter puts before its log lines. egui's own emoji font lacks some of
-    // them, such as the error mark. Scaled as egui scales that font, to sit within a text line.
+    // The marks the converter puts before its log lines. egui's own emoji fonts are optional and
+    // not in the app. Scaled as egui scales its Noto Emoji, to sit within a text line.
     let emoji = FontData::from_static(include_bytes!("../fonts/NotoEmoji-Regular.ttf"));
     fonts.font_data.insert(
         "noto-emoji".into(),
@@ -965,6 +965,15 @@ mod tests {
             }
         }
         (track_rect, bars)
+    }
+
+    /// When egui changes its fonts, change their licences in `FONT_LICENCES` in
+    /// `crates/bundle/src/main.rs` too: each must ship with the app.
+    #[test]
+    fn eguis_own_fonts_are_the_ones_whose_licences_ship() {
+        let fonts = FontDefinitions::default().font_data;
+        let names: Vec<_> = fonts.keys().collect();
+        assert_eq!(names, ["Hack", "Ubuntu-Light", "egui-icons"]);
     }
 
     #[test]

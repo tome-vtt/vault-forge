@@ -38,7 +38,7 @@ Converting needs the converter in a `converter` folder where the app looks for i
 on Windows and in development builds, and in `usr/lib/vault-forge/converter` in the .deb and the AppImage. The bundle step downloads the pinned
 ttrpg-convert-cli release for your platform, checks its sha256 and puts the converter, its licence
 and the release's examples in a `converter` folder in the folder you name. It also puts the
-IBM Plex and Noto Emoji licences in a `font-licences` folder there. A checksum that differs
+licence of each font in the app in a `font-licences` folder there. A checksum that differs
 from the pin fails the step. The version and checksums are pinned in `crates/engine/src/lib.rs`.
 CI runs the bundle step for `windows-x86_64` and `linux-x86_64` on every pull
 request and every push to `development` and `master`, so a changed download fails the build.
@@ -90,4 +90,7 @@ pwsh installer/smoke-test.ps1 target/debug
 
 Vault Forge is licensed under either of [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your
 option. The bundled ttrpg-convert-cli is Apache-2.0 and ships with its own licence. The IBM Plex and
-Noto Emoji fonts in the app are under the SIL Open Font License 1.1 and ship with their licences.
+Noto Emoji fonts in the app are under the SIL Open Font License 1.1. egui's own fonts in the app are
+Hack (MIT and Bitstream Vera licences), Ubuntu Light (Ubuntu Font Licence 1.0) and egui-icons (MIT).
+The Linux app also contains Cantarell (SIL Open Font License 1.1) for its window title bar. Each
+font's licence ships with the app.
